@@ -1402,3 +1402,15 @@
 [2026-11-24 22:56:48] ============================================================
 [2026-11-24 22:56:48] monitor complete. 0 change(s) detected.
 [2026-11-24 22:56:48] ============================================================
+[2026-11-25 22:14:45] ============================================================
+[2026-11-25 22:14:45] WebWatch Monitor Starting
+[2026-11-25 22:14:45] ============================================================
+[2026-11-25 22:14:45] BASE44_WEBHOOK_URL not set - skipping webhook, results will go to /home/runner/work/MMtracker/MMtracker/webwatch_results.csv
+[2026-11-25 22:14:45] previous snapshots: 0 sites cached
+[2026-11-25 22:14:45] loaded 1 sites from watchlist
+[2026-11-25 22:14:45] checking Example Tourism Board RFPs...
+[2026-11-25 22:14:46] warning: https://example.com/rfps returned status 404
+[2026-11-25 22:14:46] skipping Example Tourism Board RFPs (unreachable)
+[2026-11-25 22:14:46] ============================================================
+[2026-11-25 22:14:46] monitor complete. 0 change(s) detected.
+[2026-11-25 22:14:46] ============================================================
