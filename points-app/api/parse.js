@@ -44,6 +44,8 @@ const Booking = z.object({
   cancelPolicy: z.string().nullable().describe("Short summary of the cancellation rule if stated"),
   cancelUrl: z.string().nullable().describe("A manage/cancel/view-reservation link that appears in the text (must start with https://), else null. Never invent a link."),
   status: z.enum(["confirmed", "cancelled"]),
+  pointsCost: z.number().nullable().describe("If this booking was paid with points or miles (award / reward night / points redeemed), the total number of points or miles used as a plain number, else null"),
+  pointsProgram: z.string().nullable().describe("The loyalty program those points came from, e.g. 'IHG One Rewards', 'United MileagePlus', else null"),
   notes: z.string().nullable(),
   evidence: z.string().describe("Short exact quote from the text identifying this booking"),
   confidence: z.enum(["high", "medium", "low"]),
@@ -69,6 +71,7 @@ Rules:
 - confidence: "high" when the text clearly labels the number as the current balance for that program; "medium" when labelling is a little unclear; "low" when you had to infer which program or which number.
 - Never output full account numbers, only the last 4 characters.
 - Bookings: list each flight itinerary, hotel stay, car rental or other reservation once. A round trip on one confirmation is ONE booking. Match an existing booking by confirmation code (use "update" with its bookingId). If the text says a booking was cancelled, set status "cancelled".
+- If a booking was paid with points or miles (e.g. "Reward Nights", "Total points redeemed 28,000 Points", "award ticket", "miles used"), put the total in pointsCost and the program in pointsProgram. Points used for a booking are NOT a balance: never report them as a program balance in changes.
 - Only put a cancelUrl if that exact https link is in the text. Only put cancelBy if a deadline is stated.
 - If nothing usable is in the text, return empty lists and explain in warnings.`;
 
