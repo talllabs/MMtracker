@@ -24,7 +24,8 @@ export function cleanProgram(p) {
     name: str(p.name, 80) || "Unnamed program",
     owner: str(p.owner, 40),
     kind: KINDS.includes(p.kind) ? p.kind : "other",
-    balance: num(p.balance),
+    // Points can never be negative.
+    balance: num(p.balance) === null ? null : Math.max(0, num(p.balance)),
     unit: str(p.unit, 20) || "points",
     tier: str(p.tier, 60),
     expires: str(p.expires, 40),
@@ -78,6 +79,7 @@ export function cleanBooking(b) {
     status: b.status === "cancelled" ? "cancelled" : "confirmed",
     // Points paid for this booking, and whether they've been taken off a Points card.
     pointsCost: num(b.pointsCost),
+    pointsTotal: num(b.pointsTotal),
     pointsProgram: str(b.pointsProgram, 80),
     pointsDeducted: b.pointsDeducted === true,
     pointsProgramId: str(b.pointsProgramId, 60),

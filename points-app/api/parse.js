@@ -44,7 +44,8 @@ const Booking = z.object({
   cancelPolicy: z.string().nullable().describe("Short summary of the cancellation rule if stated"),
   cancelUrl: z.string().nullable().describe("A manage/cancel/view-reservation link that appears in the text (must start with https://), else null. Never invent a link."),
   status: z.enum(["confirmed", "cancelled"]),
-  pointsCost: z.number().nullable().describe("If this booking was paid with points or miles (award / reward night / points redeemed), the total number of points or miles used as a plain number, else null"),
+  pointsCost: z.number().nullable().describe("If this booking was paid with points or miles (award / reward night / points redeemed), the number of points or miles taken from the member's OWN balance, as a plain number, else null. For Points + Cash, do NOT count points that were purchased with the cash part."),
+  pointsTotal: z.number().nullable().describe("Total points redeemed for the booking including any purchased in Points + Cash (this is what a cancellation refunds), else null"),
   pointsProgram: z.string().nullable().describe("The loyalty program those points came from, e.g. 'IHG One Rewards', 'United MileagePlus', else null"),
   notes: z.string().nullable(),
   evidence: z.string().describe("Short exact quote from the text identifying this booking"),
@@ -71,7 +72,7 @@ Rules:
 - confidence: "high" when the text clearly labels the number as the current balance for that program; "medium" when labelling is a little unclear; "low" when you had to infer which program or which number.
 - Never output full account numbers, only the last 4 characters.
 - Bookings: list each flight itinerary, hotel stay, car rental or other reservation once. A round trip on one confirmation is ONE booking. Match an existing booking by confirmation code (use "update" with its bookingId). If the text says a booking was cancelled, set status "cancelled".
-- If a booking was paid with points or miles (e.g. "Reward Nights", "Total points redeemed 28,000 Points", "award ticket", "miles used"), put the total in pointsCost and the program in pointsProgram. Points used for a booking are NOT a balance: never report them as a program balance in changes.
+- If a booking was paid with points or miles (e.g. "Reward Nights", "Total points redeemed 28,000 Points", "award ticket", "miles used"), put the points taken from the member's own balance in pointsCost, the total redeemed in pointsTotal, and the program in pointsProgram. Points + Cash example: "Total points purchased 8,000", "Total points redeemed 22,000" means pointsCost 14,000 and pointsTotal 22,000. Points used for a booking are NOT a balance: never report them as a program balance in changes.
 - Only put a cancelUrl if that exact https link is in the text. Only put cancelBy if a deadline is stated.
 - If nothing usable is in the text, return empty lists and explain in warnings.`;
 
@@ -138,12 +139,18 @@ export default async function handler(req, res) {
       cancelUrl: b.cancelUrl && /^https:\/\//i.test(b.cancelUrl) && text.includes(b.cancelUrl) ? b.cancelUrl : null,
       // Points used must also really be in the text.
       pointsCost: b.pointsCost && numberInText(b.pointsCost, text) ? b.pointsCost : null,
+      pointsTotal: b.pointsTotal && numberInText(b.pointsTotal, text) ? b.pointsTotal : null,
     }));
-    // Backup: if the AI missed "points redeemed", read it from the text ourselves.
+    // Read "points redeemed" / "points purchased" from the text ourselves, so a
+    // Points + Cash booking only takes the points that came from the balance.
     const redeemed = pointsRedeemedInText(text);
-    if (redeemed && bookings.length === 1 && !bookings[0].pointsCost) {
-      bookings[0].pointsCost = redeemed;
-      bookings[0].pointsProgram ||= bookings[0].provider;
+    const purchased = pointsPurchasedInText(text);
+    if (bookings.length === 1 && (redeemed || bookings[0].pointsCost)) {
+      const b = bookings[0];
+      const total = redeemed || b.pointsTotal || b.pointsCost;
+      b.pointsTotal = total;
+      b.pointsCost = purchased && purchased < total ? total - purchased : (b.pointsCost && b.pointsCost <= total ? b.pointsCost : total);
+      b.pointsProgram ||= b.provider;
     }
 
     res.status(200).json({ changes, bookings, warnings });
@@ -249,10 +256,26 @@ function numbersIn(text) {
 export function numberInText(n, text) {
   return numbersIn(text).has(String(Math.round(Number(n))));
 }
-// "Total points redeemed 28,000 Points", "28,000 points used", "Miles redeemed: 25,000"
+const NUM = "(\\d{1,3}(?:,\\d{3})+|\\d{3,7})";
+const firstNumber = (t, patterns) => {
+  for (const p of patterns) {
+    const m = String(t).match(new RegExp(p, "i"));
+    if (m) return Number(m[1].replace(/,/g, ""));
+  }
+  return null;
+};
+// "Total points redeemed 28,000 Points", "Miles redeemed: 25,000", "28,000 points used"
+// (A "Total ... redeemed" line wins over per-night lines like "Nightly points used".)
 export function pointsRedeemedInText(text) {
-  const t = String(text);
-  const m = t.match(/(?:points|miles)\s+(?:redeemed|used|applied)\W{0,40}?(\d{1,3}(?:,\d{3})+|\d{3,7})/i) ||
-    t.match(/(\d{1,3}(?:,\d{3})+|\d{3,7})\s*(?:points|miles|pts)\s*(?:redeemed|used)/i);
-  return m ? Number(m[1].replace(/,/g, "")) : null;
+  return firstNumber(text, [
+    `total\\s+(?:points|miles)\\s+redeemed\\W{0,40}?${NUM}`,
+    `(?:points|miles)\\s+redeemed\\W{0,40}?${NUM}`,
+    `${NUM}\\s*(?:points|miles|pts)\\s*redeemed`,
+    `total\\s+(?:points|miles)\\s+used\\W{0,40}?${NUM}`,
+    `${NUM}\\s*(?:points|miles|pts)\\s*used`,
+  ]);
+}
+// Points + Cash: "Total points purchased 8,000 Points"
+export function pointsPurchasedInText(text) {
+  return firstNumber(text, [`(?:points|miles)\\s+purchased\\W{0,40}?${NUM}`, `${NUM}\\s*(?:points|miles)\\s*purchased`]);
 }
