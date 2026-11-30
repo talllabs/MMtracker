@@ -1227,6 +1227,7 @@ function bookingReviewHtml() {
           <div class="change-title"><span style="display:flex;gap:10px;align-items:center;min-width:0">${logoHtml(b.provider, b.title)}<span style="min-width:0">${esc(b.title)}<span class="card-tier" style="display:block">${TRIP_ICON[b.type]} ${esc([b.provider, b.owner].filter(Boolean).join(" · "))}</span></span></span>${old ? `<span class="tag-new">UPDATE</span>` : `<span class="tag-new">NEW</span>`}</div>
           <div class="trip-dates" style="margin-top:8px">${dates}</div>
           ${b.confirmation ? `<div class="conf">Confirmation <code>${esc(b.confirmation)}</code></div>` : ""}
+          ${b.pointsCost ? `<div class="conf">💎 Paid with <b style="color:var(--text)">${fmt(b.pointsCost)} points</b>${b.pointsProgram ? ` (${esc(b.pointsProgram)})` : ""}</div>` : ""}
           <span class="pill ${confClass}">${confLabel}</span>
           ${b.status === "cancelled" ? `<span class="pill never">Cancelled</span>` : ""}
           ${cancelBadge({ ...b, status: "confirmed" })}

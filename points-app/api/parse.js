@@ -108,7 +108,7 @@ export default async function handler(req, res) {
 
     // Safety net: only "update" an existing program when it really looks like
     // the same account. Otherwise turn it into a new account.
-    const changes = result.output.changes.map((c) => {
+    const checked = result.output.changes.map((c) => {
       if (c.action !== "update") return c;
       const old = data.programs.find((p) => p.id === c.programId);
       const why = old ? differentAccount(c, old, text) : "no such program";
@@ -120,6 +120,13 @@ export default async function handler(req, res) {
       return fixed;
     });
 
+    // Only keep a balance if that number is really in the pasted text. (The AI sometimes
+    // copies the balance it already knows from the app and calls it an update.)
+    const changes = checked.filter((c) => c.balance === null || numberInText(c.balance, text));
+    const dropped = checked.length - changes.length;
+    const warnings = [...result.output.warnings];
+    if (dropped) warnings.push(`Ignored ${dropped} balance${dropped > 1 ? "s" : ""} the AI guessed that ${dropped > 1 ? "aren't" : "isn't"} in your text.`);
+
     // A note like "shared: Brad & Ally" in the pasted text sets the owner when there's one account.
     const shared = String(text).match(/^\s*shared\s*:\s*([A-Za-z][A-Za-z ,&/+]*?)(?:\s*[—–-]|$)/im);
     if (shared && changes.length === 1) changes[0].owner = shared[1].trim().replace(/\s+and\s+/i, " & ");
@@ -129,9 +136,17 @@ export default async function handler(req, res) {
       ...b,
       ...(b.action === "update" && !bookingIds.has(b.bookingId) ? { action: "add", bookingId: null } : {}),
       cancelUrl: b.cancelUrl && /^https:\/\//i.test(b.cancelUrl) && text.includes(b.cancelUrl) ? b.cancelUrl : null,
+      // Points used must also really be in the text.
+      pointsCost: b.pointsCost && numberInText(b.pointsCost, text) ? b.pointsCost : null,
     }));
+    // Backup: if the AI missed "points redeemed", read it from the text ourselves.
+    const redeemed = pointsRedeemedInText(text);
+    if (redeemed && bookings.length === 1 && !bookings[0].pointsCost) {
+      bookings[0].pointsCost = redeemed;
+      bookings[0].pointsProgram ||= bookings[0].provider;
+    }
 
-    res.status(200).json({ changes, bookings, warnings: result.output.warnings });
+    res.status(200).json({ changes, bookings, warnings });
   } catch (err) {
     if (err instanceof Anthropic.RateLimitError) {
       return res.status(429).json({ error: "Too many requests to the AI right now. Wait a minute and try again." });
@@ -224,4 +239,20 @@ export function differentAccount(change, existing, pastedText = "") {
   const n2 = String(existing.memberLast4 || "").toLowerCase();
   if (n1 && n2 && n1 !== n2) return "different account number";
   return null;
+}
+
+// ---------- Checks against the pasted text ----------
+// Every number written in the text, without commas/spaces: "28,000" -> "28000".
+function numbersIn(text) {
+  return new Set((String(text).match(/\d[\d,.\s]*\d|\d/g) || []).map((n) => n.replace(/[,\s]/g, "").replace(/\.0+$/, "")));
+}
+export function numberInText(n, text) {
+  return numbersIn(text).has(String(Math.round(Number(n))));
+}
+// "Total points redeemed 28,000 Points", "28,000 points used", "Miles redeemed: 25,000"
+export function pointsRedeemedInText(text) {
+  const t = String(text);
+  const m = t.match(/(?:points|miles)\s+(?:redeemed|used|applied)\W{0,40}?(\d{1,3}(?:,\d{3})+|\d{3,7})/i) ||
+    t.match(/(\d{1,3}(?:,\d{3})+|\d{3,7})\s*(?:points|miles|pts)\s*(?:redeemed|used)/i);
+  return m ? Number(m[1].replace(/,/g, "")) : null;
 }
