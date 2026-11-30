@@ -846,6 +846,7 @@ $("#editForm").addEventListener("submit", async (e) => {
   const raw = $("#f_balance").value.replace(/[,\s]/g, "");
   const balance = raw === "" ? null : Number(raw);
   if (raw !== "" && !Number.isFinite(balance)) return toast("Balance should be a number");
+  if (balance !== null && balance < 0) return toast("Points can't be negative");
 
   const fields = {
     name: $("#f_name").value.trim(),
@@ -1184,11 +1185,14 @@ $("#tripCancelledBtn").addEventListener("click", async () => {
     const giveBack = b.status === "cancelled" && b.pointsDeducted;
     const takeAgain = b.status === "confirmed" && !b.pointsDeducted;
     const who = prog.owner ? ` (${prog.owner})` : "";
-    if ((giveBack || takeAgain) && confirm(giveBack
-      ? `Add the ${fmt(b.pointsCost)} points back to ${prog.name}${who}?`
+    const back = b.pointsTotal || b.pointsCost; // IHG etc. refund the full amount in points
+    if (takeAgain && b.pointsCost > prog.balance) {
+      alert(`${prog.name}${who} shows only ${fmt(prog.balance)} points, less than the ${fmt(b.pointsCost)} this trip uses, so nothing was taken off. Update the balance first.`);
+    } else if ((giveBack || takeAgain) && confirm(giveBack
+      ? `Add ${fmt(back)} points back to ${prog.name}${who}?${back > b.pointsCost ? " (Points + Cash bookings are refunded fully in points.)" : ""}`
       : `Take ${fmt(b.pointsCost)} points off ${prog.name}${who} again?`)) {
       programs = state.programs.map((p) => p.id === prog.id
-        ? { ...p, balance: p.balance + (giveBack ? b.pointsCost : -b.pointsCost), updatedAt: new Date().toISOString(), source: "trip" }
+        ? { ...p, balance: Math.max(0, p.balance + (giveBack ? back : -b.pointsCost)), updatedAt: new Date().toISOString(), source: "trip" }
         : p);
       b.pointsDeducted = !giveBack;
     }
@@ -1227,7 +1231,7 @@ function bookingReviewHtml() {
           <div class="change-title"><span style="display:flex;gap:10px;align-items:center;min-width:0">${logoHtml(b.provider, b.title)}<span style="min-width:0">${esc(b.title)}<span class="card-tier" style="display:block">${TRIP_ICON[b.type]} ${esc([b.provider, b.owner].filter(Boolean).join(" · "))}</span></span></span>${old ? `<span class="tag-new">UPDATE</span>` : `<span class="tag-new">NEW</span>`}</div>
           <div class="trip-dates" style="margin-top:8px">${dates}</div>
           ${b.confirmation ? `<div class="conf">Confirmation <code>${esc(b.confirmation)}</code></div>` : ""}
-          ${b.pointsCost ? `<div class="conf">💎 Paid with <b style="color:var(--text)">${fmt(b.pointsCost)} points</b>${b.pointsProgram ? ` (${esc(b.pointsProgram)})` : ""}</div>` : ""}
+          ${b.pointsCost ? `<div class="conf">💎 Paid with <b style="color:var(--text)">${fmt(b.pointsTotal || b.pointsCost)} points</b>${b.pointsTotal > b.pointsCost ? ` (${fmt(b.pointsCost)} from the balance + ${fmt(b.pointsTotal - b.pointsCost)} bought with cash)` : ""}${b.pointsProgram ? ` · ${esc(b.pointsProgram)}` : ""}</div>` : ""}
           <span class="pill ${confClass}">${confLabel}</span>
           ${b.status === "cancelled" ? `<span class="pill never">Cancelled</span>` : ""}
           ${cancelBadge({ ...b, status: "confirmed" })}
@@ -1269,6 +1273,13 @@ function addPointsFromTrips(warnings) {
       warnings.push(`${b.title} used ${fmt(cost)} points, but ${target.name} has no balance yet, so nothing was taken off.`);
       continue;
     }
+    // Points can never go below zero. If more were used than we have saved, the saved balance is out of date.
+    if (!refund && cost > target.balance) {
+      warnings.push(`${b.title} used ${fmt(cost)} points, but ${target.owner ? `${target.owner}'s ` : ""}${target.name} shows only ${fmt(target.balance)}. The saved balance is probably out of date, so nothing was taken off. Paste the ${label} account page to update it.`);
+      continue;
+    }
+    const amount = refund ? Math.round(Number((prior && (prior.pointsTotal || prior.pointsCost)) || b.pointsTotal || cost)) : cost;
+    const bought = !refund && b.pointsTotal && b.pointsTotal > cost ? b.pointsTotal - cost : 0;
     if (pending.some((c) => c.programId === target.id && c.balance !== null && !c.tripPoints)) continue; // the paste already has the real balance
     if (!mine.length && sameBrand.length > 1) warnings.push(`Not sure whose ${label} account paid for ${b.title}. Check "Save to" on that row.`);
     pending.push({
@@ -1278,14 +1289,14 @@ function addPointsFromTrips(warnings) {
       owner: target.owner,
       kind: target.kind,
       unit: target.unit,
-      balance: target.balance + (refund ? cost : -cost),
+      balance: target.balance + (refund ? amount : -cost),
       tier: null, expires: null, memberLast4: null, notes: null, asOf: null,
       evidence: b.evidence,
       confidence: mine.length || sameBrand.length === 1 ? "high" : "medium",
       reason: refund
         ? `${fmt(cost)} points given back: ${b.title} was cancelled.`
-        : `${fmt(cost)} points used for ${b.title}${b.confirmation ? ` (#${b.confirmation})` : ""}.`,
-      tripPoints: { confirmation: b.confirmation, title: b.title, cost, refund },
+        : `${fmt(cost)} points used from the balance for ${b.title}${b.confirmation ? ` (#${b.confirmation})` : ""}${bought ? `. The other ${fmt(bought)} were bought with cash (Points + Cash), so they don't come off` : ""}.`,
+      tripPoints: { confirmation: b.confirmation, title: b.title, cost, total: b.pointsTotal || cost, refund },
       on: true,
     });
   }
@@ -1299,6 +1310,7 @@ function markTripPoints(chosen, bookings) {
     const b = bookings.find((x) => (t.confirmation && sameConf(x.confirmation, t.confirmation)) || (!t.confirmation && x.title === t.title));
     if (!b) continue;
     b.pointsCost = t.cost;
+    b.pointsTotal = t.total;
     b.pointsDeducted = !t.refund;
     b.pointsProgramId = c.programId;
   }
@@ -1322,7 +1334,7 @@ function mergeBookings(chosen) {
     const sameCode = (b) => c.confirmation && b.confirmation && b.confirmation.toUpperCase() === c.confirmation.toUpperCase();
     const existing = bookings.find((b) => b.id === c.bookingId) || bookings.find(sameCode);
     const fields = {};
-    ["type", "provider", "owner", "title", "location", "startDate", "startTime", "endDate", "confirmation", "travelers", "price", "cancelBy", "cancelPolicy", "cancelUrl", "notes", "evidence", "confidence", "status", "pointsCost", "pointsProgram"]
+    ["type", "provider", "owner", "title", "location", "startDate", "startTime", "endDate", "confirmation", "travelers", "price", "cancelBy", "cancelPolicy", "cancelUrl", "notes", "evidence", "confidence", "status", "pointsCost", "pointsProgram", "pointsTotal"]
       .forEach((f) => { if (c[f] !== null && c[f] !== undefined && c[f] !== "") fields[f] = c[f]; });
     if (fields.owner) fields.owner = knownOwner(fields.owner);
     Object.assign(fields, { updatedAt: now, source: "paste" });
