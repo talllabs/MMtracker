@@ -76,6 +76,11 @@ export function cleanBooking(b) {
     cancelPolicy: str(b.cancelPolicy, 300),
     cancelUrl: httpsUrl(b.cancelUrl),
     status: b.status === "cancelled" ? "cancelled" : "confirmed",
+    // Points paid for this booking, and whether they've been taken off a Points card.
+    pointsCost: num(b.pointsCost),
+    pointsProgram: str(b.pointsProgram, 80),
+    pointsDeducted: b.pointsDeducted === true,
+    pointsProgramId: str(b.pointsProgramId, 60),
     notes: str(b.notes, 500),
     evidence: str(b.evidence, 300),
     confidence: ["high", "medium", "low"].includes(b.confidence) ? b.confidence : null,

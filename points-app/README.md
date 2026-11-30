@@ -15,6 +15,7 @@ A private, phone-friendly tracker for your airline miles, hotel points and credi
   - a **Cancel or change on …** button. It opens the link from your email if there was one, otherwise the company's "My trips" page.
 
   After cancelling, tap the trip and choose **Mark as cancelled**.
+- **Points used for trips come off automatically.** When a pasted booking was paid with points (e.g. "28,000 Points redeemed"), the review screen adds a row taking them off the matching account, such as Ally's IHG. Pasting the same email again won't take them twice. Cancelling the trip, or pasting the cancellation email, offers to add them back.
 - **Logos** for airlines, hotels, cards and booking sites. They're loaded from Google's public favicon service, which only sees the company's web address. A colored initial shows if a logo can't load.
 - **Filters.** Tap a person (👥 Everyone · Ally · Brad…) and/or pick one company from the drop-down. This works on both Points and Trips, the summary card updates to match, and the app remembers your choice.
 - **Easy edits.** Tap any card to change it, or tap **✓ Balance is still correct** to mark it as checked today.
