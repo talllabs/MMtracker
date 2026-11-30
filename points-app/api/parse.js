@@ -72,7 +72,7 @@ Rules:
 - confidence: "high" when the text clearly labels the number as the current balance for that program; "medium" when labelling is a little unclear; "low" when you had to infer which program or which number.
 - Never output full account numbers, only the last 4 characters.
 - Bookings: list each flight itinerary, hotel stay, car rental or other reservation once. A round trip on one confirmation is ONE booking. Match an existing booking by confirmation code (use "update" with its bookingId). If the text says a booking was cancelled, set status "cancelled".
-- If a booking was paid with points or miles (e.g. "Reward Nights", "Total points redeemed 28,000 Points", "award ticket", "miles used"), put the points taken from the member's own balance in pointsCost, the total redeemed in pointsTotal, and the program in pointsProgram. Points + Cash example: "Total points purchased 8,000", "Total points redeemed 22,000" means pointsCost 14,000 and pointsTotal 22,000. Points used for a booking are NOT a balance: never report them as a program balance in changes.
+- If a booking was paid with points or miles (e.g. "Reward Nights", "Total points redeemed 28,000 Points", "award ticket", "miles used"), put the points taken from the member's own balance in pointsCost, the total redeemed in pointsTotal, and the program in pointsProgram. Points + Cash example: "Total points purchased 8,000", "Total points redeemed 22,000" means pointsCost 14,000 and pointsTotal 22,000. Points used for a booking are NOT a balance: never report them as a program balance in changes. A price in points (e.g. "Total price for Stay 102,000 Points", "51,000 points per night") is what the booking cost, so it goes in pointsCost/pointsTotal, never in changes.
 - Only put a cancelUrl if that exact https link is in the text. Only put cancelBy if a deadline is stated.
 - If nothing usable is in the text, return empty lists and explain in warnings.`;
 
@@ -123,10 +123,18 @@ export default async function handler(req, res) {
 
     // Only keep a balance if that number is really in the pasted text. (The AI sometimes
     // copies the balance it already knows from the app and calls it an update.)
-    const changes = checked.filter((c) => c.balance === null || numberInText(c.balance, text));
-    const dropped = checked.length - changes.length;
+    const kept = checked.filter((c) => c.balance === null || numberInText(c.balance, text));
+    const dropped = checked.length - kept.length;
+    // A price / points-used number is what a booking cost, never a balance.
+    const redeemed = pointsRedeemedInText(text);
+    const purchased = pointsPurchasedInText(text);
+    const looksLikeCost = (c) => c.balance !== null &&
+      (c.balance === redeemed || c.balance === purchased || COST_WORDS.test(`${c.evidence} ${c.reason}`));
+    const costRows = kept.filter(looksLikeCost);
+    const changes = kept.filter((c) => !looksLikeCost(c));
     const warnings = [...result.output.warnings];
     if (dropped) warnings.push(`Ignored ${dropped} balance${dropped > 1 ? "s" : ""} the AI guessed that ${dropped > 1 ? "aren't" : "isn't"} in your text.`);
+    if (costRows.length) warnings.push(`Ignored ${fmtNum(costRows[0].balance)} as a balance: that's what the booking cost, not what's left in the account.`);
 
     // A note like "shared: Brad & Ally" in the pasted text sets the owner when there's one account.
     const shared = String(text).match(/^\s*shared\s*:\s*([A-Za-z][A-Za-z ,&/+]*?)(?:\s*[—–-]|$)/im);
@@ -141,13 +149,12 @@ export default async function handler(req, res) {
       pointsCost: b.pointsCost && numberInText(b.pointsCost, text) ? b.pointsCost : null,
       pointsTotal: b.pointsTotal && numberInText(b.pointsTotal, text) ? b.pointsTotal : null,
     }));
-    // Read "points redeemed" / "points purchased" from the text ourselves, so a
-    // Points + Cash booking only takes the points that came from the balance.
-    const redeemed = pointsRedeemedInText(text);
-    const purchased = pointsPurchasedInText(text);
-    if (bookings.length === 1 && (redeemed || bookings[0].pointsCost)) {
+    // Use "points redeemed" / "points purchased" / a price in points from the text, so
+    // a Points + Cash booking only takes the points that came from the balance.
+    const costFromRows = costRows.length ? costRows[0].balance : null;
+    if (bookings.length === 1 && (redeemed || costFromRows || bookings[0].pointsCost)) {
       const b = bookings[0];
-      const total = redeemed || b.pointsTotal || b.pointsCost;
+      const total = redeemed || b.pointsTotal || b.pointsCost || costFromRows;
       b.pointsTotal = total;
       b.pointsCost = purchased && purchased < total ? total - purchased : (b.pointsCost && b.pointsCost <= total ? b.pointsCost : total);
       b.pointsProgram ||= b.provider;
@@ -251,7 +258,10 @@ export function differentAccount(change, existing, pastedText = "") {
 // ---------- Checks against the pasted text ----------
 // Every number written in the text, without commas/spaces: "28,000" -> "28000".
 function numbersIn(text) {
-  return new Set((String(text).match(/\d[\d,.\s]*\d|\d/g) || []).map((n) => n.replace(/[,\s]/g, "").replace(/\.0+$/, "")));
+  // Digit groups may be split by commas or a space on the SAME line ("19,412", "19 412"),
+  // never across a line break, so separate numbers aren't glued together.
+  const found = String(text).match(/\d{1,3}(?:[,\u00a0 ]\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?/g) || [];
+  return new Set(found.map((n) => n.replace(/[,\u00a0 ]/g, "").replace(/\.0+$/, "")));
 }
 export function numberInText(n, text) {
   return numbersIn(text).has(String(Math.round(Number(n))));
@@ -273,8 +283,13 @@ export function pointsRedeemedInText(text) {
     `${NUM}\\s*(?:points|miles|pts)\\s*redeemed`,
     `total\\s+(?:points|miles)\\s+used\\W{0,40}?${NUM}`,
     `${NUM}\\s*(?:points|miles|pts)\\s*used`,
+    // Hilton etc.: "Total price for Stay 102,000 Points", "Total for stay: 102,000 Points"
+    `total\\s+(?:price|cost|charges?)(?:\\s+for\\s+(?:the\\s+|your\\s+)?(?:stay|trip|reservation|booking))?\\W{0,40}?${NUM}\\s*(?:points|pts|miles)`,
+    `total\\s+for\\s+(?:the\\s+|your\\s+)?(?:stay|trip|reservation|booking)\\W{0,40}?${NUM}\\s*(?:points|pts|miles)`,
   ]);
 }
+const COST_WORDS = /\b(?:price|cost|redeem\w*|purchas\w*|charge\w*|per night|nightly|paid|fare)\b|points?\s+used/i;
+const fmtNum = (n) => Number(n).toLocaleString("en-US");
 // Points + Cash: "Total points purchased 8,000 Points"
 export function pointsPurchasedInText(text) {
   return firstNumber(text, [`(?:points|miles)\\s+purchased\\W{0,40}?${NUM}`, `${NUM}\\s*(?:points|miles)\\s*purchased`]);
