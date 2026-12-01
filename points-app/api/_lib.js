@@ -86,7 +86,7 @@ async function redis(command) {
 }
 
 export function emptyData() {
-  return { programs: [], bookings: [], activity: [], updatedAt: null };
+  return { programs: [], bookings: [], cards: [], activity: [], updatedAt: null };
 }
 
 export async function loadData() {
@@ -97,6 +97,26 @@ export async function loadData() {
 
 export async function saveData(data) {
   await redis(["SET", DATA_KEY, JSON.stringify(data)]);
+}
+
+// A copy of the data from just before an automatic (weekly Gmail) update,
+// so a bad automatic update can always be undone.
+const BACKUP_KEY = "points-app:data:before-sync";
+export async function backupData(data) {
+  await redis(["SET", BACKUP_KEY, JSON.stringify({ savedAt: new Date().toISOString(), data })]);
+}
+
+// ---------- Key for the weekly Gmail check ----------
+// The weekly check isn't logged in with your password. Instead it sends
+// "Authorization: Bearer <SYNC_TOKEN>", a long random key you set in Vercel.
+// If SYNC_TOKEN isn't set, automatic updates are switched off.
+export function hasSyncToken(req) {
+  const token = process.env.SYNC_TOKEN;
+  if (!token || token.length < 24) return false;
+  const m = String(req.headers.authorization || "").match(/^Bearer\s+(.+)$/i);
+  if (!m) return false;
+  const h = (s) => crypto.createHash("sha256").update(String(s)).digest("hex");
+  return safeEqual(h(m[1].trim()), h(token));
 }
 
 // ---------- Misc ----------

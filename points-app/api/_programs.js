@@ -91,6 +91,49 @@ export function cleanBooking(b) {
   };
 }
 
+// ---------- Credit cards (bills: balance, minimum payment, due date) ----------
+
+// Dollar amounts keep cents: "1,234.56" -> 1234.56. Never negative.
+function money(v) {
+  if (v === null || v === undefined || v === "") return null;
+  const n = Number(String(v).replace(/[$,\s]/g, ""));
+  return Number.isFinite(n) ? Math.max(0, Math.round(n * 100) / 100) : null;
+}
+
+// Only ever the last 4 digits. Anything longer is cut down to its last 4.
+export function last4(v) {
+  const digits = String(v ?? "").replace(/\D/g, "");
+  return digits ? digits.slice(-4) : null;
+}
+
+export function cleanCard(c) {
+  return {
+    id: str(c.id, 60) || cryptoId().replace("p_", "c_"),
+    name: str(c.name, 80) || "Credit card",
+    issuer: str(c.issuer, 60),
+    owner: str(c.owner, 40),
+    last4: last4(c.last4),
+    balance: money(c.balance), // statement balance
+    minPayment: money(c.minPayment),
+    dueDate: dateOnly(c.dueDate),
+    statementDate: dateOnly(c.statementDate),
+    paid: c.paid === true,
+    paidAt: isoDate(c.paidAt),
+    autopay: c.autopay === true,
+    notes: str(c.notes, 500),
+    updatedAt: isoDate(c.updatedAt),
+    // "paste", "manual", "gmail"
+    source: str(c.source, 20),
+    evidence: str(c.evidence, 300),
+    confidence: ["high", "medium", "low"].includes(c.confidence) ? c.confidence : null,
+  };
+}
+
+export function cleanCards(list) {
+  if (!Array.isArray(list)) throw new Error("cards must be a list");
+  return list.slice(0, 100).map(cleanCard);
+}
+
 export function cleanBookings(list) {
   if (!Array.isArray(list)) throw new Error("bookings must be a list");
   return list.slice(0, 300).map(cleanBooking);
