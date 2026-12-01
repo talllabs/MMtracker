@@ -2,6 +2,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { z } from "zod";
 import { requireLogin, loadData, readJson, sendError } from "./_lib.js";
+import { last4 } from "./_programs.js";
 
 // POST /api/parse { text } → a list of SUGGESTED changes.
 // Nothing is saved here. The app shows you the suggestions and you tap "Apply".
@@ -52,9 +53,28 @@ const Booking = z.object({
   confidence: z.enum(["high", "medium", "low"]),
 });
 
+const Card = z.object({
+  action: z.enum(["update", "add"]),
+  cardId: z.string().nullable().describe("id of the existing credit card for 'update' (same issuer and same last 4 digits), null for 'add'"),
+  name: z.string().describe("Card name, e.g. 'Chase Sapphire Preferred', 'Amex Gold', 'Citi AAdvantage Executive'"),
+  issuer: z.string().nullable().describe("Bank, e.g. 'Chase', 'American Express', 'Citi', 'Capital One'"),
+  owner: z.string().nullable().describe("Whose card, first name, if the text says, else null"),
+  last4: z.string().nullable().describe("Last 4 digits of the card/account number if shown, e.g. 'ending in 1234'. NEVER more than 4 digits."),
+  balance: z.number().nullable().describe("Statement balance (or new balance) in dollars, e.g. 1234.56. Null if not stated. Not the credit limit or available credit."),
+  minPayment: z.number().nullable().describe("Minimum payment due in dollars, null if not stated"),
+  dueDate: z.string().nullable().describe("Payment due date as YYYY-MM-DD, null if not stated"),
+  statementDate: z.string().nullable().describe("Statement closing date as YYYY-MM-DD, null if not stated"),
+  paymentReceived: z.boolean().describe("true only if the text says a payment was received/posted/scheduled-and-completed for the current bill"),
+  autopay: z.boolean().nullable().describe("true if the text says AutoPay is on, false if it says it's off, else null"),
+  evidence: z.string().describe("Short exact quote from the text showing the balance or due date"),
+  confidence: z.enum(["high", "medium", "low"]),
+  reason: z.string().describe("One short sentence for a non-technical reader"),
+});
+
 const Result = z.object({
   changes: z.array(Change),
   bookings: z.array(Booking).describe("Flights, hotel stays, car rentals and other reservations found in the text"),
+  cards: z.array(Card).describe("Credit card BILLS found in the text: statement balance, minimum payment, payment due date, payment received"),
   warnings: z.array(z.string()).describe("Anything ambiguous the user should double-check"),
 });
 
@@ -74,6 +94,10 @@ Rules:
 - Bookings: list each flight itinerary, hotel stay, car rental or other reservation once. A round trip on one confirmation is ONE booking. Match an existing booking by confirmation code (use "update" with its bookingId). If the text says a booking was cancelled, set status "cancelled".
 - If a booking was paid with points or miles (e.g. "Reward Nights", "Total points redeemed 28,000 Points", "award ticket", "miles used"), put the points taken from the member's own balance in pointsCost, the total redeemed in pointsTotal, and the program in pointsProgram. Points + Cash example: "Total points purchased 8,000", "Total points redeemed 22,000" means pointsCost 14,000 and pointsTotal 22,000. Points used for a booking are NOT a balance: never report them as a program balance in changes. A price in points (e.g. "Total price for Stay 102,000 Points", "51,000 points per night") is what the booking cost, so it goes in pointsCost/pointsTotal, never in changes.
 - Only put a cancelUrl if that exact https link is in the text. Only put cancelBy if a deadline is stated.
+- Credit card bills go in "cards", never in "changes". A card statement or "payment due" email gives the statement balance, minimum payment and due date. Points/rewards earned on a card (e.g. "Ultimate Rewards balance 52,310") are still a points program in "changes".
+- For cards: the statement balance is NOT the credit limit, available credit or a single purchase amount. Only use numbers labelled as the statement/new/current balance and the minimum payment.
+- Match an existing card only when the issuer matches and the last 4 digits match (if both are known). Otherwise "add". Never output more than the last 4 digits.
+- "Payment received", "Thank you for your payment" or "payment posted" for the current bill means paymentReceived true.
 - If nothing usable is in the text, return empty lists and explain in warnings.`;
 
 export default async function handler(req, res) {
@@ -95,10 +119,14 @@ export default async function handler(req, res) {
     const existingBookings = (data.bookings || []).map((b) => ({
       id: b.id, type: b.type, provider: b.provider, title: b.title, startDate: b.startDate, confirmation: b.confirmation, owner: b.owner,
     }));
+    const existingCards = (data.cards || []).map((c) => ({
+      id: c.id, name: c.name, issuer: c.issuer, owner: c.owner, last4: c.last4, balance: c.balance, dueDate: c.dueDate,
+    }));
     const userContent =
       `Today is ${new Date().toISOString().slice(0, 10)}.\n\n` +
       `My existing programs:\n${JSON.stringify(existing, null, 2)}\n\n` +
       `My existing bookings:\n${JSON.stringify(existingBookings, null, 2)}\n\n` +
+      `My existing credit cards:\n${JSON.stringify(existingCards, null, 2)}\n\n` +
       `Pasted text:\n<pasted>\n${text}\n</pasted>`;
 
     // Uses Claude if ANTHROPIC_API_KEY is set, otherwise OpenAI.
@@ -160,7 +188,9 @@ export default async function handler(req, res) {
       b.pointsProgram ||= b.provider;
     }
 
-    res.status(200).json({ changes, bookings, warnings });
+    const cards = checkCards(result.output.cards || [], data.cards || [], text, warnings);
+
+    res.status(200).json({ changes, bookings, cards, warnings });
   } catch (err) {
     if (err instanceof Anthropic.RateLimitError) {
       return res.status(429).json({ error: "Too many requests to the AI right now. Wait a minute and try again." });
@@ -253,6 +283,42 @@ export function differentAccount(change, existing, pastedText = "") {
   const n2 = String(existing.memberLast4 || "").toLowerCase();
   if (n1 && n2 && n1 !== n2) return "different account number";
   return null;
+}
+
+// ---------- Credit card bills: only keep what's really in the text ----------
+export function checkCards(found, existingCards, text, warnings = []) {
+  let guessed = 0;
+  const out = found.map((c) => {
+    const card = { ...c, last4: last4(c.last4) };
+    // Numbers the AI made up (not in the text) are dropped.
+    if (card.balance !== null && !moneyInText(card.balance, text)) { card.balance = null; guessed++; }
+    if (card.minPayment !== null && !moneyInText(card.minPayment, text)) { card.minPayment = null; guessed++; }
+    if (card.last4 && !String(text).replace(/\D+/g, " ").split(" ").some((d) => d.endsWith(card.last4))) card.last4 = null;
+    if (card.dueDate && !/^\d{4}-\d{2}-\d{2}$/.test(card.dueDate)) card.dueDate = null;
+    if (card.statementDate && !/^\d{4}-\d{2}-\d{2}$/.test(card.statementDate)) card.statementDate = null;
+    // Only "update" a card that exists and really is the same card.
+    if (card.action === "update") {
+      const old = existingCards.find((x) => x.id === card.cardId);
+      const sameNumber = !old || !old.last4 || !card.last4 || old.last4 === card.last4;
+      if (!old || !sameNumber) {
+        card.action = "add";
+        card.cardId = null;
+        if (old) card.reason = `${card.reason} (Added as a separate card: different card number.)`;
+      }
+    } else {
+      card.cardId = null;
+    }
+    return card;
+  }).filter((c) => c.balance !== null || c.minPayment !== null || c.dueDate || c.paymentReceived);
+  if (guessed) warnings.push(`Ignored ${guessed} card amount${guessed > 1 ? "s" : ""} the AI guessed that ${guessed > 1 ? "aren't" : "isn't"} in your text.`);
+  return out;
+}
+
+// "$1,234.56" in the text matches 1234.56; "$1,234" matches 1234.
+export function moneyInText(n, text) {
+  const want = Math.round(Number(n) * 100);
+  const found = String(text).match(/\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?/g) || [];
+  return found.some((s) => Math.round(Number(s.replace(/,/g, "")) * 100) === want);
 }
 
 // ---------- Checks against the pasted text ----------

@@ -240,14 +240,22 @@
   .group-title { margin: 12px 4px 6px; }
 
   /* One compact row per account: logo · name · balance */
-  #list .card { padding: 12px 14px; margin-bottom: 8px; }
-  #list .card-head > .card-balance { flex: none; margin: 0; text-align: right; font-size: 21px; line-height: 1.1; }
-  #list .card-head > .card-balance small { display: block; margin: 2px 0 0; font-size: 12px; }
-  #list .card-head > .card-balance.unknown { font-size: 18px; }
-  #list .card-name { font-size: 16px; }
-  #list .meta { margin-top: 8px; padding-left: 52px; gap: 6px; }
-  #list .meta .pill { font-size: 12px; padding: 2px 8px; }
-  #list .meta .sub { font-size: 12px; }
+  :is(#list, #billList) .card { padding: 12px 14px; margin-bottom: 8px; }
+  :is(#list, #billList) .card-head > .card-balance { flex: none; margin: 0; text-align: right; font-size: 21px; line-height: 1.1; }
+  :is(#list, #billList) .card-head > .card-balance small { display: block; margin: 2px 0 0; font-size: 12px; }
+  :is(#list, #billList) .card-head > .card-balance.unknown { font-size: 18px; }
+  :is(#list, #billList) .card-name { font-size: 16px; }
+  :is(#list, #billList) .meta { margin-top: 8px; padding-left: 52px; gap: 6px; }
+  :is(#list, #billList) .meta .pill { font-size: 12px; padding: 2px 8px; }
+  :is(#list, #billList) .meta .sub { font-size: 12px; }
+
+  /* Credit card bills */
+  .seg { grid-template-columns: repeat(3, 1fr); }
+  .bcard { cursor: pointer; }
+  .bcard.is-paid { opacity: .7; }
+  #billList .meta .btn-chip { margin-left: auto; padding: 2px 4px; font-size: 13px; }
+  .check-row { display: flex; gap: 10px; align-items: center; font-size: 16px; color: var(--text); font-weight: 400; margin: 16px 0 0; }
+  .check-row input { width: 22px; height: 22px; accent-color: var(--accent); }
 </style>
 </head>
 <body>
@@ -275,6 +283,7 @@
       <div class="seg" role="tablist" aria-label="Section">
         <button data-view="points" aria-pressed="true">⭐ Points</button>
         <button data-view="trips" aria-pressed="false">🧳 Trips</button>
+        <button data-view="cards" aria-pressed="false">💳 Cards</button>
       </div>
     </div>
   </header>
@@ -290,7 +299,7 @@
         <button class="tab" data-filter="all" aria-pressed="true">All</button>
         <button class="tab" data-filter="airline" aria-pressed="false">✈️ Airlines</button>
         <button class="tab" data-filter="hotel" aria-pressed="false">🏨 Hotels</button>
-        <button class="tab" data-filter="card" aria-pressed="false">💳 Cards</button>
+        <button class="tab" data-filter="card" aria-pressed="false">💳 Card points</button>
         <button class="tab" data-filter="needs" aria-pressed="false">Needs update</button>
       </div>
       </div>
@@ -302,11 +311,20 @@
           <button class="tab" data-tfilter="cancelled" aria-pressed="false">Cancelled</button>
         </div>
       </div>
+      <div id="billsHead" class="hidden">
+        <div class="accuracy" id="billSummary"></div>
+        <div class="tabs" id="billTabs" role="toolbar" aria-label="Card filter">
+          <button class="tab" data-bfilter="unpaid" aria-pressed="true">To pay</button>
+          <button class="tab" data-bfilter="paid" aria-pressed="false">Paid</button>
+          <button class="tab" data-bfilter="all" aria-pressed="false">All</button>
+        </div>
+      </div>
   </div>
 
   <main class="wrap">
     <div id="list"></div>
     <div id="tripList" class="hidden"></div>
+    <div id="billList" class="hidden"></div>
     <section class="history hidden" id="historyWrap">
       <div class="group-title">Recent activity</div>
       <ul id="history"></ul>
@@ -332,7 +350,7 @@
   </div>
 
   <div id="pasteStep">
-    <p class="hint" style="margin-top:0">Copy everything from an airline, hotel or card account page, a statement, or a booking confirmation email, and paste it here. It's fine if it's messy. Balances go to Points; flights, hotels and cars go to Trips.</p>
+    <p class="hint" style="margin-top:0">Copy everything from an airline, hotel or card account page, a statement, or a booking confirmation email, and paste it here. It's fine if it's messy. Balances go to Points; flights, hotels and cars go to Trips; credit card statements and “payment due” emails go to Cards.</p>
     <textarea class="field" id="pasteText" placeholder="e.g. MileagePlus  Miles balance 84,213  Premier Gold…" style="margin-top:12px"></textarea>
     <div class="actions">
       <button class="btn btn-primary btn-block" id="readBtn">Read this text</button>
@@ -345,6 +363,7 @@
     <div id="warnings" style="margin-top:12px"></div>
     <div id="changes" style="margin-top:12px"></div>
     <div id="bookingChanges"></div>
+    <div id="cardChanges"></div>
     <div class="actions">
       <button class="btn btn-primary btn-block" id="applyBtn">Apply</button>
       <button class="btn btn-block" id="backBtn">Back to text</button>
@@ -453,6 +472,45 @@
   </form>
 </div>
 
+<!-- ============ CREDIT CARD SHEET ============ -->
+<div class="sheet" id="billSheet" role="dialog" aria-modal="true" aria-labelledby="billTitle">
+  <div class="grabber"></div>
+  <form id="billForm">
+    <div class="sheet-head">
+      <h2 id="billTitle">Credit card</h2>
+      <button class="btn btn-quiet" type="button" data-close>Cancel</button>
+    </div>
+    <div id="billStatus"></div>
+
+    <label for="c_name">Card</label>
+    <input class="field" id="c_name" required placeholder="e.g. Chase Sapphire Preferred">
+    <div class="row2">
+      <div><label for="c_issuer">Bank</label><input class="field" id="c_issuer" placeholder="e.g. Chase"></div>
+      <div><label for="c_owner">Whose card</label><input class="field" id="c_owner" placeholder="e.g. Ally"></div>
+    </div>
+    <label for="c_last4">Last 4 digits</label>
+    <input class="field num" id="c_last4" inputmode="numeric" maxlength="4" placeholder="1234">
+    <p class="hint">Only the last 4. Never type the full card number.</p>
+    <div class="row2">
+      <div><label for="c_balance">Statement balance</label><input class="field num" id="c_balance" inputmode="decimal" placeholder="$0.00"></div>
+      <div><label for="c_minPayment">Minimum payment</label><input class="field num" id="c_minPayment" inputmode="decimal" placeholder="$0.00"></div>
+    </div>
+    <div class="row2">
+      <div><label for="c_dueDate">Payment due</label><input class="field" id="c_dueDate" type="date"></div>
+      <div><label for="c_statementDate">Statement date</label><input class="field" id="c_statementDate" type="date"></div>
+    </div>
+    <label class="check-row"><input type="checkbox" id="c_autopay"> AutoPay is on</label>
+    <label for="c_notes">Notes</label>
+    <textarea class="field" id="c_notes" style="min-height:70px"></textarea>
+
+    <div class="actions">
+      <button class="btn btn-primary btn-block" type="submit">Save</button>
+      <button class="btn btn-block" type="button" id="billPaidBtn">✓ Mark as paid</button>
+      <button class="btn btn-danger btn-block" type="button" id="billDeleteBtn">Delete card</button>
+    </div>
+  </form>
+</div>
+
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script>
@@ -463,7 +521,7 @@
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => document.querySelectorAll(s);
 
-let state = { programs: [], bookings: [], activity: [], updatedAt: null };
+let state = { programs: [], bookings: [], cards: [], activity: [], updatedAt: null };
 let filter = "all";
 let editingId = null;
 let pending = []; // suggestions waiting for review
@@ -519,6 +577,7 @@ function render() {
   const visible = state.programs.filter((p) => passesFilters(p.owner, programBrand(p)));
   renderAccuracy(visible);
   renderTrips();
+  renderBills();
   const list = $("#list");
   let items = visible.slice();
   if (filter === "needs") items = items.filter((p) => freshness(p).key !== "fresh");
@@ -588,8 +647,8 @@ function renderAccuracy(ps = state.programs) {
 }
 
 // ---------- Saving ----------
-async function save(programs, note, bookings) {
-  state = await api("/api/data", { method: "PUT", body: JSON.stringify({ programs, bookings, activityNote: note }) });
+async function save(programs, note, bookings, cards) {
+  state = await api("/api/data", { method: "PUT", body: JSON.stringify({ programs, bookings, cards, activityNote: note }) });
   render();
 }
 
@@ -641,6 +700,7 @@ $("#readBtn").addEventListener("click", async () => {
     const result = await api("/api/parse", { method: "POST", body: JSON.stringify({ text }) });
     pending = result.changes.map((c) => ({ ...c, on: c.balance !== null || c.action === "add" }));
     pendingBookings = (result.bookings || []).map((b) => ({ ...b, on: true }));
+    pendingCards = (result.cards || []).map((c) => ({ ...c, on: true }));
     lastWarnings = result.warnings || [];
     addPointsFromTrips(lastWarnings);
     showReview(lastWarnings);
@@ -658,10 +718,11 @@ function showReview(warnings) {
   $("#reviewStep").classList.remove("hidden");
   $("#warnings").innerHTML = warnings.map((w) => `<div class="warn">⚠️ ${esc(w)}</div>`).join("");
   $("#bookingChanges").innerHTML = bookingReviewHtml();
+  $("#cardChanges").innerHTML = cardReviewHtml();
   if (!pending.length) {
-    $("#changes").innerHTML = pendingBookings.length ? "" : `<div class="empty" style="padding:24px 0"><p>I couldn't find any balances or bookings in that text. Try copying more of the page.</p></div>`;
+    $("#changes").innerHTML = pendingBookings.length || pendingCards.length ? "" : `<div class="empty" style="padding:24px 0"><p>I couldn't find any balances, bookings or card bills in that text. Try copying more of the page.</p></div>`;
   } else {
-    $("#changes").innerHTML = (pendingBookings.length ? `<div class="group-title">Points</div>` : "") + pending.map((c, i) => {
+    $("#changes").innerHTML = (pendingBookings.length || pendingCards.length ? `<div class="group-title">Points</div>` : "") + pending.map((c, i) => {
       const old = c.programId ? state.programs.find((p) => p.id === c.programId) : null;
       const diff = old && old.balance !== null && c.balance !== null ? c.balance - old.balance : null;
       const diffHtml = diff === null ? "" : diff === 0
@@ -743,7 +804,7 @@ $("#bookingChanges").addEventListener("change", (e) => {
 });
 
 function updateApplyBtn() {
-  const n = pending.filter((c) => c.on).length + pendingBookings.filter((b) => b.on).length;
+  const n = pending.filter((c) => c.on).length + pendingBookings.filter((b) => b.on).length + pendingCards.filter((c) => c.on).length;
   $("#applyBtn").disabled = n === 0;
   $("#applyBtn").textContent = n ? `Apply ${n} change${n > 1 ? "s" : ""}` : "Nothing selected";
 }
@@ -790,12 +851,15 @@ $("#applyBtn").addEventListener("click", async () => {
   try {
     const { bookings, titles } = mergeBookings(pendingBookings.filter((b) => b.on));
     markTripPoints(chosen, bookings);
-    const all = [...names, ...titles];
-    await save(programs, `Updated from paste: ${all.join(", ")}`, bookings);
+    const chosenCards = pendingCards.filter((c) => c.on);
+    const { cards, titles: cardTitles } = mergeCards(chosenCards);
+    const all = [...names, ...titles, ...cardTitles];
+    await save(programs, `Updated from paste: ${all.join(", ")}`, bookings, chosenCards.length ? cards : undefined);
     $("#pasteText").value = "";
     closeSheets();
     toast(`Saved ${all.length} update${all.length > 1 ? "s" : ""} ✓`);
-    if (titles.length && !names.length) setView("trips");
+    if (cardTitles.length && !names.length && !titles.length) setView("cards");
+    else if (titles.length && !names.length) setView("trips");
   } catch (e) {
     toast(e.message);
     btn.disabled = false;
@@ -803,7 +867,7 @@ $("#applyBtn").addEventListener("click", async () => {
 });
 
 // ---------- Manual add / edit ----------
-$("#openAdd").addEventListener("click", () => (view === "trips" ? openTrip(null) : openEdit(null)));
+$("#openAdd").addEventListener("click", () => (view === "trips" ? openTrip(null) : view === "cards" ? openBill(null) : openEdit(null)));
 $("#list").addEventListener("click", (e) => {
   const card = e.target.closest(".card");
   if (card) openEdit(card.dataset.id);
@@ -1099,13 +1163,15 @@ function setView(v) {
   $("#list").classList.toggle("hidden", v !== "points");
   $("#tripsHead").classList.toggle("hidden", v !== "trips");
   $("#tripList").classList.toggle("hidden", v !== "trips");
-  $("#openAdd").setAttribute("aria-label", v === "trips" ? "Add booking manually" : "Add program manually");
+  $("#billsHead").classList.toggle("hidden", v !== "cards");
+  $("#billList").classList.toggle("hidden", v !== "cards");
+  $("#openAdd").setAttribute("aria-label", v === "trips" ? "Add booking manually" : v === "cards" ? "Add credit card manually" : "Add program manually");
   try { localStorage.setItem("pw-view", v); } catch {}
   window.scrollTo(0, 0);
   if (typeof render === "function" && state) render();
 }
 $$(".seg button").forEach((b) => b.addEventListener("click", () => setView(b.dataset.view)));
-try { if (localStorage.getItem("pw-view") === "trips") setView("trips"); } catch {}
+try { const v = localStorage.getItem("pw-view"); if (v === "trips" || v === "cards") setView(v); } catch {}
 
 $$("#tripTabs .tab").forEach((t) => t.addEventListener("click", () => {
   tripFilter = t.dataset.tfilter;
@@ -1320,7 +1386,7 @@ function markTripPoints(chosen, bookings) {
 function knownOwner(name) {
   if (!name) return name;
   const known = new Set();
-  [...state.programs, ...(state.bookings || [])].forEach((x) => ownerList(x.owner).forEach((n) => known.add(n)));
+  [...state.programs, ...(state.bookings || []), ...(state.cards || [])].forEach((x) => ownerList(x.owner).forEach((n) => known.add(n)));
   if (known.has(name)) return name;
   const match = [...known].filter((k) => !/[&,/+]|\band\b/i.test(k) && sameOwner(k, name));
   return match.length === 1 ? match[0] : name;
@@ -1343,6 +1409,269 @@ function mergeBookings(chosen) {
     titles.push(c.title);
   }
   return { bookings, titles };
+}
+
+// ---------- Credit cards (bills) ----------
+let billFilter = "unpaid";
+let editingBillId = null;
+let pendingCards = [];
+
+const billBrand = (c) => (brandFor(c.issuer, c.name) || {}).name || c.issuer || c.name;
+const fmtMoney = (n) => (n === null || n === undefined ? "—" : "$" + Number(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+function parseMoney(v) {
+  const raw = String(v || "").replace(/[$,\s]/g, "");
+  if (raw === "") return null;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : NaN;
+}
+
+// "Due in 5 days" (amber within 7), "Past due" (red), "Paid" (green).
+function billBadge(c) {
+  if (c.paid) return { key: "fresh", label: `✓ Paid${c.paidAt ? ` ${niceDate(new Date(c.paidAt).toLocaleDateString("en-CA"), false)}` : ""}`, rank: 3 };
+  if (!c.dueDate) return { key: "never", label: "No due date", rank: 2 };
+  const n = daysUntil(c.dueDate);
+  if (n < 0) return { key: "stale", label: `Past due · ${-n} day${n === -1 ? "" : "s"}`, rank: 0, n };
+  if (n === 0) return { key: "stale", label: "Due today", rank: 0, n };
+  if (n <= 7) return { key: "aging", label: n === 1 ? "Due tomorrow" : `Due in ${n} days`, rank: 1, n };
+  return { key: "never", label: `Due in ${n} days`, rank: 1, n };
+}
+function billSort(a, b) {
+  const x = billBadge(a), y = billBadge(b);
+  if (a.paid !== b.paid) return a.paid ? 1 : -1;
+  return (a.dueDate || "9999").localeCompare(b.dueDate || "9999") || x.rank - y.rank || (a.name || "").localeCompare(b.name || "");
+}
+
+function billCardHtml(c) {
+  const b = billBadge(c);
+  const sub = [c.owner, c.last4 ? `•••${c.last4}` : null].filter(Boolean).join(" · ");
+  return `
+    <div class="card bcard ${c.paid ? "is-paid" : ""}" data-bill="${esc(c.id)}" role="button" tabindex="0">
+      <div class="card-head">
+        ${logoHtml(c.issuer, c.name)}
+        <div style="min-width:0">
+          <div class="card-name">${esc(c.name)}</div>
+          ${sub ? `<div class="card-tier">${esc(sub)}</div>` : ""}
+        </div>
+        <div class="card-balance num ${c.balance === null ? "unknown" : ""}">${fmtMoney(c.balance)}${c.minPayment !== null ? `<small>min ${fmtMoney(c.minPayment)}</small>` : ""}</div>
+      </div>
+      <div class="meta">
+        <span class="pill ${b.key}"><span class="dot"></span>${esc(b.label)}</span>
+        ${c.dueDate ? `<span class="sub">due ${niceDate(c.dueDate, false)}</span>` : ""}
+        ${c.autopay ? `<span class="sub">· AutoPay</span>` : ""}
+        <button class="btn-chip" data-paid="${esc(c.id)}">${c.paid ? "Undo paid" : "Mark paid"}</button>
+      </div>
+    </div>`;
+}
+
+function renderBills() {
+  const everything = state.cards || [];
+  const all = everything.filter((c) => passesFilters(c.owner, billBrand(c)));
+  const unpaid = all.filter((c) => !c.paid);
+  let items = billFilter === "unpaid" ? unpaid : billFilter === "paid" ? all.filter((c) => c.paid) : all.slice();
+  items.sort(billSort);
+
+  const sum = $("#billSummary");
+  if (!all.length) {
+    sum.innerHTML = `<div class="big-dot" style="background:var(--never)"></div><div class="acc-text"><strong>${everything.length ? `No cards${filterLabel()}` : "No credit cards yet"}</strong><span> · ${everything.length ? "change the filter above" : "paste a statement or tap +"}</span></div>`;
+  } else if (!unpaid.length) {
+    sum.innerHTML = `<div class="big-dot" style="background:var(--fresh)"></div><div class="acc-text"><strong>All paid ✓</strong><span> · ${all.length} card${all.length > 1 ? "s" : ""}</span></div>`;
+  } else {
+    const total = unpaid.reduce((t, c) => t + (c.balance || 0), 0);
+    const next = unpaid.filter((c) => c.dueDate).sort(billSort)[0];
+    const late = unpaid.some((c) => c.dueDate && daysUntil(c.dueDate) <= 0);
+    const soon = unpaid.some((c) => c.dueDate && daysUntil(c.dueDate) <= 7);
+    const color = late ? "var(--stale)" : soon ? "var(--aging)" : "var(--fresh)";
+    sum.innerHTML = `<div class="big-dot" style="background:${color}"></div><div class="acc-text"><strong>${fmtMoney(total)} to pay</strong><span>${next ? ` · next: ${esc(next.name)} ${esc(billBadge(next).label.toLowerCase())}` : ""}</span></div>`;
+  }
+
+  const list = $("#billList");
+  if (!everything.length) {
+    list.innerHTML = `<div class="empty"><h2>No credit cards yet</h2><p>Tap <b>Paste an update</b> and paste a card statement or a “payment due” email, or tap <b>+</b> to add a card yourself. I'll show the balance and when it's due.</p></div>`;
+  } else if (!items.length) {
+    list.innerHTML = `<div class="empty"><p>${billFilter === "unpaid" ? "🎉 Nothing to pay" : billFilter === "paid" ? "Nothing marked paid" : "No cards"}${filterLabel()}.</p>${filtersOn() ? `<button class="btn btn-quiet" data-clear-filters>Show everything</button>` : ""}</div>`;
+  } else {
+    list.innerHTML = items.map(billCardHtml).join("");
+  }
+}
+
+$$("#billTabs .tab").forEach((t) => t.addEventListener("click", () => {
+  billFilter = t.dataset.bfilter;
+  $$("#billTabs .tab").forEach((x) => x.setAttribute("aria-pressed", String(x === t)));
+  renderBills();
+}));
+
+async function saveCards(cards, note) {
+  state = await api("/api/data", { method: "PUT", body: JSON.stringify({ cards, activityNote: note }) });
+  render();
+}
+
+async function togglePaid(id) {
+  const cards = (state.cards || []).map((c) => ({ ...c }));
+  const c = cards.find((x) => x.id === id);
+  if (!c) return;
+  c.paid = !c.paid;
+  c.paidAt = c.paid ? new Date().toISOString() : null;
+  try {
+    await saveCards(cards, `${c.paid ? "Marked paid" : "Marked not paid"}: ${c.name}`);
+    closeSheets();
+    toast(c.paid ? "Marked as paid ✓" : "Marked as not paid");
+  } catch (err) { toast(err.message); }
+}
+
+$("#billList").addEventListener("click", (e) => {
+  const paid = e.target.closest("[data-paid]");
+  if (paid) { e.stopPropagation(); togglePaid(paid.dataset.paid); return; }
+  const card = e.target.closest("[data-bill]");
+  if (card) openBill(card.dataset.bill);
+});
+$("#billList").addEventListener("keydown", (e) => {
+  const card = e.target.closest("[data-bill]");
+  if (card && (e.key === "Enter" || e.key === " ") && e.target === card) { e.preventDefault(); openBill(card.dataset.bill); }
+});
+
+const BILL_FIELDS = ["name", "issuer", "owner", "last4", "dueDate", "statementDate", "notes"];
+function openBill(id) {
+  editingBillId = id;
+  const c = (state.cards || []).find((x) => x.id === id) || {};
+  $("#billTitle").textContent = id ? "Credit card" : "Add credit card";
+  BILL_FIELDS.forEach((f) => { $(`#c_${f}`).value = c[f] || ""; });
+  $("#c_balance").value = c.balance ?? "";
+  $("#c_minPayment").value = c.minPayment ?? "";
+  $("#c_autopay").checked = !!c.autopay;
+  $("#billPaidBtn").classList.toggle("hidden", !id);
+  $("#billPaidBtn").textContent = c.paid ? "↩︎ Mark as not paid" : "✓ Mark as paid";
+  $("#billDeleteBtn").classList.toggle("hidden", !id);
+  if (id) {
+    const b = billBadge(c);
+    const src = { paste: "from paste", manual: "typed in", gmail: "from the weekly Gmail check" }[c.source] || "";
+    $("#billStatus").innerHTML = `<div class="meta" style="margin-bottom:6px"><span class="pill ${b.key}"><span class="dot"></span>${esc(b.label)}</span></div>` +
+      (c.updatedAt ? `<p class="hint">Last updated ${shortDate(c.updatedAt)} (${ago(c.updatedAt)})${src ? `, ${src}` : ""}.</p>` : "") +
+      (c.evidence ? `<div class="quote">Source: “${esc(c.evidence)}”</div>` : "");
+  } else {
+    $("#billStatus").innerHTML = "";
+  }
+  openSheet("#billSheet");
+}
+
+$("#billForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const fields = {};
+  BILL_FIELDS.forEach((f) => { fields[f] = $(`#c_${f}`).value.trim() || null; });
+  if (fields.last4 && !/^\d{4}$/.test(fields.last4)) return toast("Last 4 should be exactly 4 digits");
+  const balance = parseMoney($("#c_balance").value);
+  const minPayment = parseMoney($("#c_minPayment").value);
+  if (Number.isNaN(balance) || Number.isNaN(minPayment)) return toast("Amounts should be numbers, like 1234.56");
+  Object.assign(fields, { balance, minPayment, autopay: $("#c_autopay").checked });
+  const now = new Date().toISOString();
+  const cards = (state.cards || []).map((c) => ({ ...c }));
+  const old = cards.find((c) => c.id === editingBillId);
+  if (old) {
+    // A new due date means a new bill, so it starts unpaid.
+    if (fields.dueDate && fields.dueDate !== old.dueDate) Object.assign(fields, { paid: false, paidAt: null });
+    Object.assign(old, fields, { updatedAt: now, source: "manual", evidence: null, confidence: null });
+  } else {
+    cards.push({ id: "", ...fields, paid: false, updatedAt: now, source: "manual" });
+  }
+  try {
+    await saveCards(cards, `${old ? "Edited" : "Added"} card: ${fields.name}`);
+    closeSheets();
+    toast("Saved ✓");
+  } catch (err) { toast(err.message); }
+});
+
+$("#billPaidBtn").addEventListener("click", () => togglePaid(editingBillId));
+
+$("#billDeleteBtn").addEventListener("click", async () => {
+  const c = (state.cards || []).find((x) => x.id === editingBillId);
+  if (!confirm(`Delete ${c.name}? This can't be undone.`)) return;
+  try {
+    await saveCards(state.cards.filter((x) => x.id !== editingBillId), `Deleted card: ${c.name}`);
+    closeSheets();
+    toast("Deleted");
+  } catch (err) { toast(err.message); }
+});
+
+// Review rows for card bills found in pasted text.
+function cardReviewHtml() {
+  if (!pendingCards.length) return "";
+  return `<div class="group-title" style="margin-top:20px">Credit card bills</div>` + pendingCards.map((c, i) => {
+    const old = c.cardId ? (state.cards || []).find((x) => x.id === c.cardId) : null;
+    const confLabel = { high: "Confident", medium: "Probably right", low: "Double-check" }[c.confidence];
+    const confClass = { high: "fresh", medium: "conf-medium", low: "conf-low" }[c.confidence];
+    const brand = billBrand(c);
+    const options = [
+      `<option value="__new" ${c.cardId ? "" : "selected"}>➕ New card</option>`,
+      ...(state.cards || []).filter((x) => billBrand(x) === brand || x.id === c.cardId)
+        .map((x) => `<option value="${esc(x.id)}" ${x.id === c.cardId ? "selected" : ""}>Update ${esc(`${x.owner ? `${x.owner} – ` : ""}${x.name}${x.last4 ? ` •••${x.last4}` : ""}`)}</option>`),
+    ].join("");
+    const shown = old || c;
+    const due = c.dueDate ? billBadge({ dueDate: c.dueDate }) : null;
+    return `
+      <label class="change ${c.on ? "" : "off"}">
+        <input type="checkbox" ${c.on ? "checked" : ""} data-ci="${i}">
+        <div class="change-body">
+          <div class="change-title"><span style="display:flex;gap:10px;align-items:center;min-width:0">${logoHtml(shown.issuer, shown.name)}<span style="min-width:0">${esc(shown.name)}<span class="card-tier" style="display:block">${esc([shown.owner, (c.last4 || shown.last4) ? `•••${c.last4 || shown.last4}` : null].filter(Boolean).join(" · "))}</span></span></span>${old ? `<span class="tag-new">UPDATE</span>` : `<span class="tag-new">NEW</span>`}</div>
+          <div class="saveto"><span>Save to</span>
+            <select class="field select-sm ${c.cardId ? "" : "is-new"}" data-ctarget="${i}" aria-label="Save to">${options}</select>
+          </div>
+          <div class="delta num">
+            ${old && old.balance !== null && c.balance !== null && old.balance !== c.balance ? `<span class="old">${fmtMoney(old.balance)}</span>` : ""}
+            ${c.balance !== null ? fmtMoney(c.balance) : "<span style='font-size:16px;color:var(--muted)'>No balance found</span>"}
+            ${c.minPayment !== null ? `<small style="font-size:14px;font-weight:500;color:var(--muted)">min ${fmtMoney(c.minPayment)}</small>` : ""}
+          </div>
+          ${due ? `<span class="pill ${due.key}"><span class="dot"></span>${esc(due.label)} · ${niceDate(c.dueDate, false)}</span>` : ""}
+          ${c.paymentReceived ? `<span class="pill fresh">✓ Payment received</span>` : ""}
+          <span class="pill ${confClass}">${confLabel}</span>
+          ${c.reason ? `<div class="reason">${esc(c.reason)}</div>` : ""}
+          ${c.evidence ? `<div class="quote">“${esc(c.evidence)}”</div>` : ""}
+        </div>
+      </label>`;
+  }).join("");
+}
+
+$("#cardChanges").addEventListener("change", (e) => {
+  const sel = e.target.closest("[data-ctarget]");
+  if (sel) {
+    const c = pendingCards[Number(sel.dataset.ctarget)];
+    if (sel.value === "__new") { c.action = "add"; c.cardId = null; }
+    else { c.action = "update"; c.cardId = sel.value; }
+    c.on = true;
+    showReview(lastWarnings);
+    return;
+  }
+  if (e.target.type !== "checkbox") return;
+  pendingCards[Number(e.target.dataset.ci)].on = e.target.checked;
+  e.target.closest(".change").classList.toggle("off", !e.target.checked);
+  updateApplyBtn();
+});
+
+function mergeCards(chosen) {
+  const now = new Date().toISOString();
+  const cards = (state.cards || []).map((c) => ({ ...c }));
+  const titles = [];
+  for (const c of chosen) {
+    const existing = c.cardId && cards.find((x) => x.id === c.cardId);
+    const fields = {};
+    ["name", "issuer", "owner", "last4", "balance", "minPayment", "dueDate", "statementDate", "evidence", "confidence"]
+      .forEach((f) => { if (c[f] !== null && c[f] !== undefined && c[f] !== "") fields[f] = c[f]; });
+    if (c.autopay === true || c.autopay === false) fields.autopay = c.autopay;
+    if (fields.owner) fields.owner = knownOwner(fields.owner);
+    Object.assign(fields, { updatedAt: now, source: "paste" });
+    let target;
+    if (existing) {
+      delete fields.name; // keep the name you already use for this card
+      if (existing.owner) delete fields.owner;
+      // A different due date means a new bill, so it starts unpaid.
+      if (fields.dueDate && fields.dueDate !== existing.dueDate) Object.assign(fields, { paid: false, paidAt: null });
+      target = Object.assign(existing, fields);
+    } else {
+      target = { id: "", paid: false, ...fields, name: c.name };
+      cards.push(target);
+    }
+    if (c.paymentReceived) Object.assign(target, { paid: true, paidAt: now });
+    titles.push(target.name);
+  }
+  return { cards, titles };
 }
 
 // ---------- Person + company filters ----------
@@ -1380,7 +1709,7 @@ function personName(key) { return ownerNames[key] || key; }
 
 function renderFilters() {
   // People: every name used on any program or trip.
-  const items = [...state.programs, ...(state.bookings || [])];
+  const items = [...state.programs, ...(state.bookings || []), ...(state.cards || [])];
   ownerNames = {};
   let unnamed = false;
   items.forEach((x) => {
@@ -1396,7 +1725,7 @@ function renderFilters() {
     : "";
 
   // Companies: only ones in the current view.
-  const brands = [...new Set(view === "trips" ? (state.bookings || []).map(bookingBrand) : state.programs.map(programBrand))].sort();
+  const brands = [...new Set(view === "trips" ? (state.bookings || []).map(bookingBrand) : view === "cards" ? (state.cards || []).map(billBrand) : state.programs.map(programBrand))].sort();
   if (brandFilter !== "all" && !brands.includes(brandFilter)) brandFilter = "all";
   const sel = $("#brandFilter");
   sel.innerHTML = `<option value="all">All companies</option>` + brands.map((b) => `<option ${b === brandFilter ? "selected" : ""}>${esc(b)}</option>`).join("");
@@ -1455,7 +1784,7 @@ $("#loginForm").addEventListener("submit", async (e) => {
 
 $("#logoutBtn").addEventListener("click", async () => {
   await api("/api/login", { method: "DELETE" }).catch(() => {});
-  state = { programs: [], bookings: [], activity: [] };
+  state = { programs: [], bookings: [], cards: [], activity: [] };
   showLogin();
 });
 
