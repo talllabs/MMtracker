@@ -487,6 +487,9 @@ function freshness(p) {
   const when = p.asOf && p.updatedAt ? Math.min(Date.parse(p.asOf), Date.parse(p.updatedAt)) : Date.parse(p.updatedAt || p.asOf || "");
   if (!when || p.balance === null || p.balance === undefined) return { key: "never", label: "Never confirmed", days: Infinity };
   const days = Math.floor((Date.now() - when) / DAY);
+  // Trip points were taken off by the app. That's not a stale number: it stays calm
+  // until the last real check of the account is more than 30 days old.
+  if (p.source === "trip" && days <= 30) return { key: "fresh", label: "✓ Trip points taken off", days, trip: true };
   if (days <= 7) return { key: "fresh", label: "Up to date", days };
   if (days <= 30) return { key: "aging", label: "Getting old", days };
   return { key: "stale", label: "Out of date", days };
@@ -546,7 +549,9 @@ function cardHtml(p) {
   const f = freshness(p);
   const conf = p.source === "paste" && p.confidence && p.confidence !== "high"
     ? `<span class="pill conf-${p.confidence}">${p.confidence === "low" ? "Double-check" : "Probably right"}</span>` : "";
-  const when = p.updatedAt ? `${ago(p.updatedAt)} · ${sourceLabel[p.source] || "updated"}` : "";
+  const lastCheck = p.asOf || p.updatedAt;
+  const when = p.source === "trip" && lastCheck ? `last checked ${shortDate(lastCheck).replace(/, \d{4}$/, "")}`
+    : p.updatedAt ? `${ago(p.updatedAt)} · ${sourceLabel[p.source] || "updated"}` : "";
   const tierBits = [p.owner, p.tier, p.memberLast4 ? `•••${p.memberLast4}` : null].filter(Boolean).join(" · ");
   return `
     <button class="card" data-id="${esc(p.id)}">
@@ -829,7 +834,11 @@ function openEdit(id) {
     const f = freshness(p);
     const bits = [`<span class="pill ${f.key}"><span class="dot"></span>${f.label}</span>`];
     let line = p.updatedAt ? `Last updated ${shortDate(p.updatedAt)} (${ago(p.updatedAt)}), ${sourceLabel[p.source] || ""}.` : "Never updated.";
-    if (p.asOf && p.updatedAt && shortDate(p.asOf) !== shortDate(p.updatedAt)) line += ` The text said it was correct as of ${shortDate(p.asOf)}.`;
+    if (p.source === "trip") {
+      const checked = p.asOf || p.updatedAt;
+      line = `Trip points were taken off ${shortDate(p.updatedAt)}. The real balance was last checked ${shortDate(checked)}` +
+        (f.trip ? `, so this stays marked as current until ${shortDate(new Date(Date.parse(checked) + 30 * DAY).toISOString())}.` : ", over 30 days ago. Paste the account page to confirm it.");
+    } else if (p.asOf && p.updatedAt && shortDate(p.asOf) !== shortDate(p.updatedAt)) line += ` The text said it was correct as of ${shortDate(p.asOf)}.`;
     $("#editStatus").innerHTML = `<div style="margin-bottom:4px">${bits.join(" ")}</div><p class="hint">${esc(line)}</p>` +
       (p.evidence ? `<div class="quote">Source: “${esc(p.evidence)}”</div>` : "");
   } else {
