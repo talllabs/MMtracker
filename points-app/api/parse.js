@@ -66,6 +66,7 @@ const Card = z.object({
   statementDate: z.string().nullable().describe("Statement closing date as YYYY-MM-DD, null if not stated"),
   paymentReceived: z.boolean().describe("true only if the text says a payment was received/posted/scheduled-and-completed for the current bill"),
   autopay: z.boolean().nullable().describe("true if the text says AutoPay is on, false if it says it's off, else null"),
+  closed: z.boolean().nullable().describe("true if the text says this card/account is closed or cancelled, false if it says it's open/active, else null"),
   evidence: z.string().describe("Short exact quote from the text showing the balance or due date"),
   confidence: z.enum(["high", "medium", "low"]),
   reason: z.string().describe("One short sentence for a non-technical reader"),
@@ -74,7 +75,7 @@ const Card = z.object({
 const Result = z.object({
   changes: z.array(Change),
   bookings: z.array(Booking).describe("Flights, hotel stays, car rentals and other reservations found in the text"),
-  cards: z.array(Card).describe("Credit card BILLS found in the text: statement balance, minimum payment, payment due date, payment received"),
+  cards: z.array(Card).describe("Credit cards found in the text: bills (statement balance, minimum payment, due date, payment received) and also plain lists of cards, even with no balance or a $0 balance"),
   warnings: z.array(z.string()).describe("Anything ambiguous the user should double-check"),
 });
 
@@ -95,6 +96,7 @@ Rules:
 - If a booking was paid with points or miles (e.g. "Reward Nights", "Total points redeemed 28,000 Points", "award ticket", "miles used"), put the points taken from the member's own balance in pointsCost, the total redeemed in pointsTotal, and the program in pointsProgram. Points + Cash example: "Total points purchased 8,000", "Total points redeemed 22,000" means pointsCost 14,000 and pointsTotal 22,000. Points used for a booking are NOT a balance: never report them as a program balance in changes. A price in points (e.g. "Total price for Stay 102,000 Points", "51,000 points per night") is what the booking cost, so it goes in pointsCost/pointsTotal, never in changes.
 - Only put a cancelUrl if that exact https link is in the text. Only put cancelBy if a deadline is stated.
 - Credit card bills go in "cards", never in "changes". A card statement or "payment due" email gives the statement balance, minimum payment and due date. Points/rewards earned on a card (e.g. "Ultimate Rewards balance 52,310") are still a points program in "changes".
+- A plain list of credit cards (e.g. "Chase IHG One Rewards ending 1042 $0", or a card name with no amount) also goes in "cards", one entry per card, even with no balance, a $0 balance (balance 0) or no last 4. If the list says whose cards they are (e.g. a heading "Brad's credit cards"), set owner. "Closed", "cancelled" or "(Closed)" next to a card means closed true.
 - For cards: the statement balance is NOT the credit limit, available credit or a single purchase amount. Only use numbers labelled as the statement/new/current balance and the minimum payment.
 - Match an existing card only when the issuer matches and the last 4 digits match (if both are known). Otherwise "add". Never output more than the last 4 digits.
 - "Payment received", "Thank you for your payment" or "payment posted" for the current bill means paymentReceived true.
@@ -120,7 +122,7 @@ export default async function handler(req, res) {
       id: b.id, type: b.type, provider: b.provider, title: b.title, startDate: b.startDate, confirmation: b.confirmation, owner: b.owner,
     }));
     const existingCards = (data.cards || []).map((c) => ({
-      id: c.id, name: c.name, issuer: c.issuer, owner: c.owner, last4: c.last4, balance: c.balance, dueDate: c.dueDate,
+      id: c.id, name: c.name, issuer: c.issuer, owner: c.owner, last4: c.last4, balance: c.balance, dueDate: c.dueDate, closed: c.closed,
     }));
     const userContent =
       `Today is ${new Date().toISOString().slice(0, 10)}.\n\n` +
@@ -307,11 +309,26 @@ export function checkCards(found, existingCards, text, warnings = []) {
       }
     } else {
       card.cardId = null;
+      // Same last 4 (and same owner, if both are known) = the card you already have. No duplicates.
+      const owner = (card.owner || "").toLowerCase();
+      const match = card.last4 && existingCards.filter((x) => x.last4 === card.last4 &&
+        (!owner || !x.owner || x.owner.toLowerCase().startsWith(owner) || owner.startsWith(x.owner.toLowerCase())));
+      if (match && match.length === 1) { card.action = "update"; card.cardId = match[0].id; }
     }
     return card;
-  }).filter((c) => c.balance !== null || c.minPayment !== null || c.dueDate || c.paymentReceived);
+  // Keep cards with no balance yet too (e.g. a list of cards), but only if the card is
+  // really in the text: its last 4 digits, or a distinctive word from its name.
+  }).filter((c) => c.name && String(c.name).trim() &&
+    (c.balance !== null || c.minPayment !== null || c.dueDate || c.paymentReceived || c.last4 || nameInText(c, text)));
   if (guessed) warnings.push(`Ignored ${guessed} card amount${guessed > 1 ? "s" : ""} the AI guessed that ${guessed > 1 ? "aren't" : "isn't"} in your text.`);
   return out;
+}
+
+const GENERIC = new Set(["card", "credit", "visa", "mastercard", "signature", "infinite", "world", "elite", "rewards", "business", "preferred", "platinum", "select", "bank", "the", "and"]);
+function nameInText(c, text) {
+  const t = String(text).toLowerCase();
+  const words = `${c.name} ${c.issuer || ""}`.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 3 && !GENERIC.has(w));
+  return words.some((w) => t.includes(w));
 }
 
 // "$1,234.56" in the text matches 1234.56; "$1,234" matches 1234.

@@ -120,6 +120,8 @@ export function cleanCard(c) {
     paid: c.paid === true,
     paidAt: isoDate(c.paidAt),
     autopay: c.autopay === true,
+    // Closed / cancelled cards stay for your records but are never "to pay".
+    closed: c.closed === true,
     notes: str(c.notes, 500),
     updatedAt: isoDate(c.updatedAt),
     // "paste", "manual", "gmail"
