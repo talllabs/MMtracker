@@ -2,6 +2,7 @@
 // Files that start with "_" inside /api are NOT turned into routes by Vercel.
 
 import crypto from "node:crypto";
+import { applySeeds } from "./_seed.js";
 
 // ---------- Password / session ----------
 
@@ -91,8 +92,10 @@ export function emptyData() {
 
 export async function loadData() {
   const raw = await redis(["GET", DATA_KEY]);
-  if (!raw) return emptyData();
-  return { ...emptyData(), ...JSON.parse(raw) };
+  const data = raw ? { ...emptyData(), ...JSON.parse(raw) } : emptyData();
+  // One-time list of cards (see _seed.js). Saved straight away so it only happens once.
+  if (applySeeds(data)) await saveData(data);
+  return data;
 }
 
 export async function saveData(data) {

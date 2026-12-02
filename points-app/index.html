@@ -316,7 +316,8 @@
         <div class="tabs" id="billTabs" role="toolbar" aria-label="Card filter">
           <button class="tab" data-bfilter="unpaid" aria-pressed="true">To pay</button>
           <button class="tab" data-bfilter="paid" aria-pressed="false">Paid</button>
-          <button class="tab" data-bfilter="all" aria-pressed="false">All</button>
+          <button class="tab" data-bfilter="all" aria-pressed="false">All cards</button>
+          <button class="tab" data-bfilter="closed" aria-pressed="false">Closed</button>
         </div>
       </div>
   </div>
@@ -500,6 +501,7 @@
       <div><label for="c_statementDate">Statement date</label><input class="field" id="c_statementDate" type="date"></div>
     </div>
     <label class="check-row"><input type="checkbox" id="c_autopay"> AutoPay is on</label>
+    <label class="check-row"><input type="checkbox" id="c_closed"> This card is closed</label>
     <label for="c_notes">Notes</label>
     <textarea class="field" id="c_notes" style="min-height:70px"></textarea>
 
@@ -981,6 +983,9 @@ const BRANDS = [
   { re: /wells fargo/i, name: "Wells Fargo", domain: "wellsfargo.com", color: "#d71e28" },
   { re: /bank of america/i, name: "Bank of America", domain: "bankofamerica.com", color: "#012169" },
   { re: /discover/i, name: "Discover", domain: "discover.com", color: "#ff6000" },
+  { re: /barclays/i, name: "Barclays", domain: "barclays.com", color: "#00aeef" },
+  { re: /u\.?s\.? bank/i, name: "U.S. Bank", domain: "usbank.com", color: "#0c2074" },
+  { re: /consumers credit union|\bccu\b/i, name: "Consumers Credit Union", domain: null, color: "#00594f" },
   // Airlines
   { re: /united|mileageplus|\bua\b/i, name: "United", domain: "united.com", color: "#005daa", manage: "https://www.united.com/en/us/manageres/mytrips" },
   { re: /delta|skymiles|\bdl\b/i, name: "Delta", domain: "delta.com", color: "#c8102e", manage: "https://www.delta.com/mytrips/" },
@@ -1038,7 +1043,7 @@ function logoHtml(...texts) {
   const b = brandFor(...texts);
   const label = (b ? b.name : texts.find(Boolean) || "?").replace(/[^A-Za-z0-9]/g, "");
   const color = b ? b.color : hashColor(label);
-  const img = b
+  const img = b && b.domain
     ? `<img src="https://www.google.com/s2/favicons?domain=${b.domain}&sz=128" alt="" loading="lazy" referrerpolicy="no-referrer" onload="if(this.naturalWidth>16)this.classList.add('ok');else this.remove()" onerror="this.remove()">`
     : "";
   return `<span class="logo" style="--brand:${color}" aria-hidden="true"><b>${esc(label.slice(0, 1).toUpperCase())}</b>${img}</span>`;
@@ -1426,9 +1431,16 @@ function parseMoney(v) {
 }
 
 // "Due in 5 days" (amber within 7), "Past due" (red), "Paid" (green).
+// Does this card have a bill to pay? ($0, closed and "no bill yet" cards don't.)
+function needsPay(c) {
+  return !c.paid && !c.closed && ((c.balance || 0) > 0 || (c.balance === null && !!c.dueDate));
+}
+
 function billBadge(c) {
+  if (c.closed) return { key: "never", label: "Closed", rank: 5 };
   if (c.paid) return { key: "fresh", label: `✓ Paid${c.paidAt ? ` ${niceDate(new Date(c.paidAt).toLocaleDateString("en-CA"), false)}` : ""}`, rank: 3 };
-  if (!c.dueDate) return { key: "never", label: "No due date", rank: 2 };
+  if (c.balance === 0) return { key: "fresh", label: "Nothing due", rank: 4 };
+  if (!c.dueDate) return { key: "never", label: c.balance === null ? "No bill yet" : "No due date", rank: 2 };
   const n = daysUntil(c.dueDate);
   if (n < 0) return { key: "stale", label: `Past due · ${-n} day${n === -1 ? "" : "s"}`, rank: 0, n };
   if (n === 0) return { key: "stale", label: "Due today", rank: 0, n };
@@ -1437,28 +1449,31 @@ function billBadge(c) {
 }
 function billSort(a, b) {
   const x = billBadge(a), y = billBadge(b);
-  if (a.paid !== b.paid) return a.paid ? 1 : -1;
-  return (a.dueDate || "9999").localeCompare(b.dueDate || "9999") || x.rank - y.rank || (a.name || "").localeCompare(b.name || "");
+  // Bills to pay first (soonest due), then the rest by person and name, closed cards last.
+  if (needsPay(a) !== needsPay(b)) return needsPay(a) ? -1 : 1;
+  if (!!a.closed !== !!b.closed) return a.closed ? 1 : -1;
+  if (needsPay(a)) return (a.dueDate || "9999").localeCompare(b.dueDate || "9999") || x.rank - y.rank || (a.name || "").localeCompare(b.name || "");
+  return (a.owner || "").localeCompare(b.owner || "") || x.rank - y.rank || (a.name || "").localeCompare(b.name || "");
 }
 
 function billCardHtml(c) {
   const b = billBadge(c);
   const sub = [c.owner, c.last4 ? `•••${c.last4}` : null].filter(Boolean).join(" · ");
   return `
-    <div class="card bcard ${c.paid ? "is-paid" : ""}" data-bill="${esc(c.id)}" role="button" tabindex="0">
+    <div class="card bcard ${c.paid || c.closed ? "is-paid" : ""}" data-bill="${esc(c.id)}" role="button" tabindex="0">
       <div class="card-head">
         ${logoHtml(c.issuer, c.name)}
         <div style="min-width:0">
           <div class="card-name">${esc(c.name)}</div>
           ${sub ? `<div class="card-tier">${esc(sub)}</div>` : ""}
         </div>
-        <div class="card-balance num ${c.balance === null ? "unknown" : ""}">${fmtMoney(c.balance)}${c.minPayment !== null ? `<small>min ${fmtMoney(c.minPayment)}</small>` : ""}</div>
+        <div class="card-balance num ${c.balance == null ? "unknown" : ""}">${fmtMoney(c.balance)}${c.minPayment != null ? `<small>min ${fmtMoney(c.minPayment)}</small>` : ""}</div>
       </div>
       <div class="meta">
         <span class="pill ${b.key}"><span class="dot"></span>${esc(b.label)}</span>
         ${c.dueDate ? `<span class="sub">due ${niceDate(c.dueDate, false)}</span>` : ""}
         ${c.autopay ? `<span class="sub">· AutoPay</span>` : ""}
-        <button class="btn-chip" data-paid="${esc(c.id)}">${c.paid ? "Undo paid" : "Mark paid"}</button>
+        ${c.closed ? "" : c.paid ? `<button class="btn-chip" data-paid="${esc(c.id)}">Undo paid</button>` : needsPay(c) ? `<button class="btn-chip" data-paid="${esc(c.id)}">Mark paid</button>` : ""}
       </div>
     </div>`;
 }
@@ -1466,15 +1481,19 @@ function billCardHtml(c) {
 function renderBills() {
   const everything = state.cards || [];
   const all = everything.filter((c) => passesFilters(c.owner, billBrand(c)));
-  const unpaid = all.filter((c) => !c.paid);
-  let items = billFilter === "unpaid" ? unpaid : billFilter === "paid" ? all.filter((c) => c.paid) : all.slice();
+  const open = all.filter((c) => !c.closed);
+  const unpaid = all.filter(needsPay);
+  let items = billFilter === "unpaid" ? unpaid
+    : billFilter === "paid" ? open.filter((c) => c.paid)
+    : billFilter === "closed" ? all.filter((c) => c.closed)
+    : open.slice();
   items.sort(billSort);
 
   const sum = $("#billSummary");
   if (!all.length) {
     sum.innerHTML = `<div class="big-dot" style="background:var(--never)"></div><div class="acc-text"><strong>${everything.length ? `No cards${filterLabel()}` : "No credit cards yet"}</strong><span> · ${everything.length ? "change the filter above" : "paste a statement or tap +"}</span></div>`;
   } else if (!unpaid.length) {
-    sum.innerHTML = `<div class="big-dot" style="background:var(--fresh)"></div><div class="acc-text"><strong>All paid ✓</strong><span> · ${all.length} card${all.length > 1 ? "s" : ""}</span></div>`;
+    sum.innerHTML = `<div class="big-dot" style="background:var(--fresh)"></div><div class="acc-text"><strong>Nothing to pay ✓</strong><span> · ${open.length} open card${open.length === 1 ? "" : "s"}</span></div>`;
   } else {
     const total = unpaid.reduce((t, c) => t + (c.balance || 0), 0);
     const next = unpaid.filter((c) => c.dueDate).sort(billSort)[0];
@@ -1488,7 +1507,7 @@ function renderBills() {
   if (!everything.length) {
     list.innerHTML = `<div class="empty"><h2>No credit cards yet</h2><p>Tap <b>Paste an update</b> and paste a card statement or a “payment due” email, or tap <b>+</b> to add a card yourself. I'll show the balance and when it's due.</p></div>`;
   } else if (!items.length) {
-    list.innerHTML = `<div class="empty"><p>${billFilter === "unpaid" ? "🎉 Nothing to pay" : billFilter === "paid" ? "Nothing marked paid" : "No cards"}${filterLabel()}.</p>${filtersOn() ? `<button class="btn btn-quiet" data-clear-filters>Show everything</button>` : ""}</div>`;
+    list.innerHTML = `<div class="empty"><p>${billFilter === "unpaid" ? "🎉 Nothing to pay" : billFilter === "paid" ? "Nothing marked paid" : billFilter === "closed" ? "No closed cards" : "No cards"}${filterLabel()}.</p>${filtersOn() ? `<button class="btn btn-quiet" data-clear-filters>Show everything</button>` : ""}</div>`;
   } else {
     list.innerHTML = items.map(billCardHtml).join("");
   }
@@ -1538,7 +1557,8 @@ function openBill(id) {
   $("#c_balance").value = c.balance ?? "";
   $("#c_minPayment").value = c.minPayment ?? "";
   $("#c_autopay").checked = !!c.autopay;
-  $("#billPaidBtn").classList.toggle("hidden", !id);
+  $("#c_closed").checked = !!c.closed;
+  $("#billPaidBtn").classList.toggle("hidden", !id || !!c.closed || (!c.paid && !needsPay(c)));
   $("#billPaidBtn").textContent = c.paid ? "↩︎ Mark as not paid" : "✓ Mark as paid";
   $("#billDeleteBtn").classList.toggle("hidden", !id);
   if (id) {
@@ -1561,7 +1581,7 @@ $("#billForm").addEventListener("submit", async (e) => {
   const balance = parseMoney($("#c_balance").value);
   const minPayment = parseMoney($("#c_minPayment").value);
   if (Number.isNaN(balance) || Number.isNaN(minPayment)) return toast("Amounts should be numbers, like 1234.56");
-  Object.assign(fields, { balance, minPayment, autopay: $("#c_autopay").checked });
+  Object.assign(fields, { balance, minPayment, autopay: $("#c_autopay").checked, closed: $("#c_closed").checked });
   const now = new Date().toISOString();
   const cards = (state.cards || []).map((c) => ({ ...c }));
   const old = cards.find((c) => c.id === editingBillId);
@@ -1621,6 +1641,7 @@ function cardReviewHtml() {
           </div>
           ${due ? `<span class="pill ${due.key}"><span class="dot"></span>${esc(due.label)} · ${niceDate(c.dueDate, false)}</span>` : ""}
           ${c.paymentReceived ? `<span class="pill fresh">✓ Payment received</span>` : ""}
+          ${c.closed ? `<span class="pill never">Closed</span>` : ""}
           <span class="pill ${confClass}">${confLabel}</span>
           ${c.reason ? `<div class="reason">${esc(c.reason)}</div>` : ""}
           ${c.evidence ? `<div class="quote">“${esc(c.evidence)}”</div>` : ""}
@@ -1655,6 +1676,7 @@ function mergeCards(chosen) {
     ["name", "issuer", "owner", "last4", "balance", "minPayment", "dueDate", "statementDate", "evidence", "confidence"]
       .forEach((f) => { if (c[f] !== null && c[f] !== undefined && c[f] !== "") fields[f] = c[f]; });
     if (c.autopay === true || c.autopay === false) fields.autopay = c.autopay;
+    if (c.closed === true || c.closed === false) fields.closed = c.closed;
     if (fields.owner) fields.owner = knownOwner(fields.owner);
     Object.assign(fields, { updatedAt: now, source: "paste" });
     let target;
@@ -1665,7 +1687,7 @@ function mergeCards(chosen) {
       if (fields.dueDate && fields.dueDate !== existing.dueDate) Object.assign(fields, { paid: false, paidAt: null });
       target = Object.assign(existing, fields);
     } else {
-      target = { id: "", paid: false, ...fields, name: c.name };
+      target = { id: "", paid: false, balance: null, ...fields, name: c.name };
       cards.push(target);
     }
     if (c.paymentReceived) Object.assign(target, { paid: true, paidAt: now });
