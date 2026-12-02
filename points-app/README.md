@@ -23,6 +23,8 @@ A private, phone-friendly tracker for your airline miles, hotel points, credit c
   - 🟢 **Paid**: tap **Mark paid** on the card (or **Undo paid**)
 
   The top line shows the total to pay and which card is next. Paste a statement or a "payment due" email and the review screen shows the new balance and due date before anything is saved. A "We received your payment" email marks the card paid. A new statement with a new due date starts unpaid again. Only the **last 4 digits** of a card are ever saved, even if a full number is pasted.
+
+  **All cards** is the tab you see first. Each card can also have an **annual fee** and a **renewal date** (when the fee hits). A card shows "🔄 Renews Jun 2027 · $99 fee", and the label turns amber 30 days before a renewal that has a fee. A past renewal date rolls forward a year at a time, so you only enter it once. Use **Sort by** to sort by bill due date, renewal date or person. The app remembers your choice.
 - **Weekly Gmail check (optional).** Once a week a scheduled Claude session reads your Gmail for points, trip and card emails and updates the app through `/api/sync`. See [WEEKLY-GMAIL-CHECK.md](WEEKLY-GMAIL-CHECK.md). It's switched off until you add `SYNC_TOKEN` in Vercel.
 - **Logos** for airlines, hotels, cards and booking sites. They're loaded from Google's public favicon service, which only sees the company's web address. A colored initial shows if a logo can't load.
 - **Filters.** Tap a person (👥 Everyone · Ally · Brad…) and/or pick one company from the drop-down. This works on both Points and Trips, the summary card updates to match, and the app remembers your choice.
