@@ -67,6 +67,9 @@ const Card = z.object({
   paymentReceived: z.boolean().describe("true only if the text says a payment was received/posted/scheduled-and-completed for the current bill"),
   autopay: z.boolean().nullable().describe("true if the text says AutoPay is on, false if it says it's off, else null"),
   closed: z.boolean().nullable().describe("true if the text says this card/account is closed or cancelled, false if it says it's open/active, else null"),
+  annualFee: z.number().nullable().describe("Yearly annual fee in dollars if stated (0 for 'no annual fee'), else null"),
+  renewalDate: z.string().nullable().describe("When the card renews / the annual fee is charged: 'YYYY-MM-DD', or 'YYYY-MM' if only the month is known, else null"),
+  renewalNote: z.string().nullable().describe("Short note about the fee or renewal if stated, e.g. 'First year waived' or 'Plan: cancel July 2027', else null"),
   evidence: z.string().describe("Short exact quote from the text showing the balance or due date"),
   confidence: z.enum(["high", "medium", "low"]),
   reason: z.string().describe("One short sentence for a non-technical reader"),
@@ -96,7 +99,7 @@ Rules:
 - If a booking was paid with points or miles (e.g. "Reward Nights", "Total points redeemed 28,000 Points", "award ticket", "miles used"), put the points taken from the member's own balance in pointsCost, the total redeemed in pointsTotal, and the program in pointsProgram. Points + Cash example: "Total points purchased 8,000", "Total points redeemed 22,000" means pointsCost 14,000 and pointsTotal 22,000. Points used for a booking are NOT a balance: never report them as a program balance in changes. A price in points (e.g. "Total price for Stay 102,000 Points", "51,000 points per night") is what the booking cost, so it goes in pointsCost/pointsTotal, never in changes.
 - Only put a cancelUrl if that exact https link is in the text. Only put cancelBy if a deadline is stated.
 - Credit card bills go in "cards", never in "changes". A card statement or "payment due" email gives the statement balance, minimum payment and due date. Points/rewards earned on a card (e.g. "Ultimate Rewards balance 52,310") are still a points program in "changes".
-- A plain list of credit cards (e.g. "Chase IHG One Rewards ending 1042 $0", or a card name with no amount) also goes in "cards", one entry per card, even with no balance, a $0 balance (balance 0) or no last 4. If the list says whose cards they are (e.g. a heading "Brad's credit cards"), set owner. "Closed", "cancelled" or "(Closed)" next to a card means closed true.
+- A plain list of credit cards (e.g. "Chase IHG One Rewards ending 1042 $0", or a card name with no amount) also goes in "cards", one entry per card, even with no balance, a $0 balance (balance 0) or no last 4. If the list says whose cards they are (e.g. a heading "Brad's credit cards"), set owner. "Closed", "cancelled" or "(Closed)" next to a card means closed true. A "Renewal Date" or "annual fee" line belongs to the card above it: put it in renewalDate / annualFee / renewalNote.
 - For cards: the statement balance is NOT the credit limit, available credit or a single purchase amount. Only use numbers labelled as the statement/new/current balance and the minimum payment.
 - Match an existing card only when the issuer matches and the last 4 digits match (if both are known). Otherwise "add". Never output more than the last 4 digits.
 - "Payment received", "Thank you for your payment" or "payment posted" for the current bill means paymentReceived true.
@@ -298,6 +301,8 @@ export function checkCards(found, existingCards, text, warnings = []) {
     if (card.last4 && !String(text).replace(/\D+/g, " ").split(" ").some((d) => d.endsWith(card.last4))) card.last4 = null;
     if (card.dueDate && !/^\d{4}-\d{2}-\d{2}$/.test(card.dueDate)) card.dueDate = null;
     if (card.statementDate && !/^\d{4}-\d{2}-\d{2}$/.test(card.statementDate)) card.statementDate = null;
+    if (card.renewalDate && !/^\d{4}-\d{2}(-\d{2})?$/.test(card.renewalDate)) card.renewalDate = null;
+    if (card.annualFee !== null && card.annualFee !== undefined && card.annualFee !== 0 && !moneyInText(card.annualFee, text)) { card.annualFee = null; guessed++; }
     // Only "update" a card that exists and really is the same card.
     if (card.action === "update") {
       const old = existingCards.find((x) => x.id === card.cardId);
@@ -319,7 +324,7 @@ export function checkCards(found, existingCards, text, warnings = []) {
   // Keep cards with no balance yet too (e.g. a list of cards), but only if the card is
   // really in the text: its last 4 digits, or a distinctive word from its name.
   }).filter((c) => c.name && String(c.name).trim() &&
-    (c.balance !== null || c.minPayment !== null || c.dueDate || c.paymentReceived || c.last4 || nameInText(c, text)));
+    (c.balance !== null || c.minPayment !== null || c.dueDate || c.paymentReceived || c.last4 || c.renewalDate || nameInText(c, text)));
   if (guessed) warnings.push(`Ignored ${guessed} card amount${guessed > 1 ? "s" : ""} the AI guessed that ${guessed > 1 ? "aren't" : "isn't"} in your text.`);
   return out;
 }

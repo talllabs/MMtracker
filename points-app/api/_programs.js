@@ -106,6 +106,12 @@ export function last4(v) {
   return digits ? digits.slice(-4) : null;
 }
 
+// "2027-06" (month only) or "2027-06-15".
+function renewal(v) {
+  const s = str(v, 10);
+  return s && /^\d{4}-(0[1-9]|1[0-2])(-(0[1-9]|[12]\d|3[01]))?$/.test(s) ? s : null;
+}
+
 export function cleanCard(c) {
   return {
     id: str(c.id, 60) || cryptoId().replace("p_", "c_"),
@@ -122,6 +128,10 @@ export function cleanCard(c) {
     autopay: c.autopay === true,
     // Closed / cancelled cards stay for your records but are never "to pay".
     closed: c.closed === true,
+    // Yearly annual fee in dollars (0 = no fee), and when the card renews / the fee hits.
+    annualFee: money(c.annualFee),
+    renewalDate: renewal(c.renewalDate),
+    renewalNote: str(c.renewalNote, 160),
     notes: str(c.notes, 500),
     updatedAt: isoDate(c.updatedAt),
     // "paste", "manual", "gmail"

@@ -256,6 +256,9 @@
   #billList .meta .btn-chip { margin-left: auto; padding: 2px 4px; font-size: 13px; }
   .check-row { display: flex; gap: 10px; align-items: center; font-size: 16px; color: var(--text); font-weight: 400; margin: 16px 0 0; }
   .check-row input { width: 22px; height: 22px; accent-color: var(--accent); }
+  .sortrow { display: flex; align-items: center; gap: 8px; margin: -2px 0 10px; font-size: 14px; color: var(--muted); }
+  .sortrow label { margin: 0; font-weight: 600; white-space: nowrap; }
+  .sortrow select { flex: 1; min-width: 0; padding-top: 8px; padding-bottom: 8px; color: var(--text); }
 </style>
 </head>
 <body>
@@ -314,10 +317,18 @@
       <div id="billsHead" class="hidden">
         <div class="accuracy" id="billSummary"></div>
         <div class="tabs" id="billTabs" role="toolbar" aria-label="Card filter">
-          <button class="tab" data-bfilter="unpaid" aria-pressed="true">To pay</button>
+          <button class="tab" data-bfilter="all" aria-pressed="true">All cards</button>
+          <button class="tab" data-bfilter="unpaid" aria-pressed="false">To pay</button>
           <button class="tab" data-bfilter="paid" aria-pressed="false">Paid</button>
-          <button class="tab" data-bfilter="all" aria-pressed="false">All cards</button>
           <button class="tab" data-bfilter="closed" aria-pressed="false">Closed</button>
+        </div>
+        <div class="sortrow">
+          <label for="billSort">Sort by</label>
+          <select class="field" id="billSort">
+            <option value="due">Bill due date</option>
+            <option value="renewal">Renewal / annual fee date</option>
+            <option value="person">Person</option>
+          </select>
         </div>
       </div>
   </div>
@@ -500,6 +511,12 @@
       <div><label for="c_dueDate">Payment due</label><input class="field" id="c_dueDate" type="date"></div>
       <div><label for="c_statementDate">Statement date</label><input class="field" id="c_statementDate" type="date"></div>
     </div>
+    <div class="row2">
+      <div><label for="c_annualFee">Annual fee</label><input class="field num" id="c_annualFee" inputmode="decimal" placeholder="0 = no fee"></div>
+      <div><label for="c_renewalMonth">Renews / fee hits</label><input class="field" id="c_renewalMonth" type="month"></div>
+    </div>
+    <label for="c_renewalNote">Fee / renewal note</label>
+    <input class="field" id="c_renewalNote" placeholder="e.g. First year waived">
     <label class="check-row"><input type="checkbox" id="c_autopay"> AutoPay is on</label>
     <label class="check-row"><input type="checkbox" id="c_closed"> This card is closed</label>
     <label for="c_notes">Notes</label>
@@ -1426,7 +1443,9 @@ function mergeBookings(chosen) {
 }
 
 // ---------- Credit cards (bills) ----------
-let billFilter = "unpaid";
+let billFilter = "all";
+let billSortMode = "due";
+try { billSortMode = localStorage.getItem("pw-bill-sort") || "due"; } catch {}
 let editingBillId = null;
 let pendingCards = [];
 
@@ -1440,6 +1459,38 @@ function parseMoney(v) {
 }
 
 // "Due in 5 days" (amber within 7), "Past due" (red), "Paid" (green).
+// ---- Annual fee / renewal ----
+// renewalDate is "YYYY-MM" or "YYYY-MM-DD". Renewals repeat every year, so a past date
+// rolls forward to the next one. Returns { ymd, label, days, monthOnly } or null.
+function nextRenewal(c) {
+  const m = String(c.renewalDate || "").match(/^(\d{4})-(\d{2})(?:-(\d{2}))?$/);
+  if (!m) return null;
+  let y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = m[3] ? Number(m[3]) : null;
+  const pad = (n) => String(n).padStart(2, "0");
+  const last = (yy) => new Date(yy, mo, 0).getDate();
+  // Month only: count until the end of that month.
+  const ymdOf = (yy) => `${yy}-${pad(mo)}-${pad(d ? Math.min(d, last(yy)) : last(yy))}`;
+  while (daysUntil(ymdOf(y)) < 0) y++;
+  const ymd = ymdOf(y);
+  const label = d ? niceDate(ymd, false) : new Date(y, mo - 1, 1).toLocaleDateString(undefined, { month: "short", year: "numeric" });
+  return { ymd, label, days: daysUntil(ymd), monthOnly: !d };
+}
+function feeText(c) {
+  if (c.annualFee === null || c.annualFee === undefined) return "";
+  return c.annualFee === 0 ? "no annual fee" : `${fmtMoney(c.annualFee).replace(/\.00$/, "")} fee`;
+}
+function renewalPill(c) {
+  if (c.closed) return "";
+  const r = nextRenewal(c);
+  const fee = feeText(c);
+  if (!r) return fee ? `<span class="pill never">${esc(fee[0].toUpperCase() + fee.slice(1))}</span>` : "";
+  const soon = r.days <= 30 && c.annualFee !== 0;
+  const when = !r.monthOnly && r.days <= 30 ? `Renews ${whenText(r.days)}` : `Renews ${r.label}`;
+  return `<span class="pill ${soon ? "aging" : "never"}">🔄 ${esc(when)}${fee ? ` · ${esc(fee)}` : ""}</span>`;
+}
+
 // Does this card have a bill to pay? ($0, closed and "no bill yet" cards don't.)
 function needsPay(c) {
   return !c.paid && !c.closed && ((c.balance || 0) > 0 || (c.balance === null && !!c.dueDate));
@@ -1457,6 +1508,16 @@ function billBadge(c) {
   return { key: "never", label: `Due in ${n} days`, rank: 1, n };
 }
 function billSort(a, b) {
+  if (billSortMode === "renewal" || billSortMode === "person") {
+    if (!!a.closed !== !!b.closed) return a.closed ? 1 : -1;
+    const byPerson = (a.owner || "").localeCompare(b.owner || "") || (a.name || "").localeCompare(b.name || "");
+    if (billSortMode === "person") return byPerson;
+    const ra = nextRenewal(a), rb = nextRenewal(b);
+    return (ra ? ra.ymd : "9999").localeCompare(rb ? rb.ymd : "9999") || byPerson;
+  }
+  return dueSort(a, b);
+}
+function dueSort(a, b) {
   const x = billBadge(a), y = billBadge(b);
   // Bills to pay first (soonest due), then the rest by person and name, closed cards last.
   if (needsPay(a) !== needsPay(b)) return needsPay(a) ? -1 : 1;
@@ -1482,9 +1543,24 @@ function billCardHtml(c) {
         <span class="pill ${b.key}"><span class="dot"></span>${esc(b.label)}</span>
         ${c.dueDate ? `<span class="sub">due ${niceDate(c.dueDate, false)}</span>` : ""}
         ${c.autopay ? `<span class="sub">· AutoPay</span>` : ""}
+        ${renewalPill(c)}
         ${c.closed ? "" : c.paid ? `<button class="btn-chip" data-paid="${esc(c.id)}">Undo paid</button>` : needsPay(c) ? `<button class="btn-chip" data-paid="${esc(c.id)}">Mark paid</button>` : ""}
       </div>
     </div>`;
+}
+
+function nextRenewalText(cards) {
+  const x = cards.filter((c) => !c.closed && c.annualFee !== 0).map((c) => ({ c, r: nextRenewal(c) })).filter((v) => v.r)
+    .sort((a, b) => a.r.ymd.localeCompare(b.r.ymd))[0];
+  return x ? `next renewal: ${x.c.name} (${x.r.label})` : "";
+}
+
+function renewalHint(c) {
+  const r = c.closed ? null : nextRenewal(c);
+  let out = "";
+  if (r) out += `<p class="hint">🔄 Next renewal${c.annualFee ? ` (annual fee ${fmtMoney(c.annualFee)})` : ""}: ${esc(r.label)}${r.monthOnly ? "" : `, ${whenText(r.days)}`}.</p>`;
+  if (c.renewalNote) out += `<p class="hint">Note: ${esc(c.renewalNote)}</p>`;
+  return out;
 }
 
 function renderBills() {
@@ -1502,10 +1578,10 @@ function renderBills() {
   if (!all.length) {
     sum.innerHTML = `<div class="big-dot" style="background:var(--never)"></div><div class="acc-text"><strong>${everything.length ? `No cards${filterLabel()}` : "No credit cards yet"}</strong><span> · ${everything.length ? "change the filter above" : "paste a statement or tap +"}</span></div>`;
   } else if (!unpaid.length) {
-    sum.innerHTML = `<div class="big-dot" style="background:var(--fresh)"></div><div class="acc-text"><strong>Nothing to pay ✓</strong><span> · ${open.length} open card${open.length === 1 ? "" : "s"}</span></div>`;
+    sum.innerHTML = `<div class="big-dot" style="background:var(--fresh)"></div><div class="acc-text"><strong>Nothing to pay ✓</strong><span> · ${nextRenewalText(open) || `${open.length} open card${open.length === 1 ? "" : "s"}`}</span></div>`;
   } else {
     const total = unpaid.reduce((t, c) => t + (c.balance || 0), 0);
-    const next = unpaid.filter((c) => c.dueDate).sort(billSort)[0];
+    const next = unpaid.filter((c) => c.dueDate).sort(dueSort)[0];
     const late = unpaid.some((c) => c.dueDate && daysUntil(c.dueDate) <= 0);
     const soon = unpaid.some((c) => c.dueDate && daysUntil(c.dueDate) <= 7);
     const color = late ? "var(--stale)" : soon ? "var(--aging)" : "var(--fresh)";
@@ -1522,6 +1598,12 @@ function renderBills() {
   }
 }
 
+$("#billSort").value = billSortMode;
+$("#billSort").addEventListener("change", (e) => {
+  billSortMode = e.target.value;
+  try { localStorage.setItem("pw-bill-sort", billSortMode); } catch {}
+  renderBills();
+});
 $$("#billTabs .tab").forEach((t) => t.addEventListener("click", () => {
   billFilter = t.dataset.bfilter;
   $$("#billTabs .tab").forEach((x) => x.setAttribute("aria-pressed", String(x === t)));
@@ -1567,6 +1649,9 @@ function openBill(id) {
   $("#c_minPayment").value = c.minPayment ?? "";
   $("#c_autopay").checked = !!c.autopay;
   $("#c_closed").checked = !!c.closed;
+  $("#c_annualFee").value = c.annualFee ?? "";
+  $("#c_renewalMonth").value = (c.renewalDate || "").slice(0, 7);
+  $("#c_renewalNote").value = c.renewalNote || "";
   $("#billPaidBtn").classList.toggle("hidden", !id || !!c.closed || (!c.paid && !needsPay(c)));
   $("#billPaidBtn").textContent = c.paid ? "↩︎ Mark as not paid" : "✓ Mark as paid";
   $("#billDeleteBtn").classList.toggle("hidden", !id);
@@ -1574,6 +1659,7 @@ function openBill(id) {
     const b = billBadge(c);
     const src = { paste: "from paste", manual: "typed in", gmail: "from the weekly Gmail check" }[c.source] || "";
     $("#billStatus").innerHTML = `<div class="meta" style="margin-bottom:6px"><span class="pill ${b.key}"><span class="dot"></span>${esc(b.label)}</span></div>` +
+      renewalHint(c) +
       (c.updatedAt ? `<p class="hint">Last updated ${shortDate(c.updatedAt)} (${ago(c.updatedAt)})${src ? `, ${src}` : ""}.</p>` : "") +
       (c.evidence ? `<div class="quote">Source: “${esc(c.evidence)}”</div>` : "");
   } else {
@@ -1589,7 +1675,14 @@ $("#billForm").addEventListener("submit", async (e) => {
   if (fields.last4 && !/^\d{4}$/.test(fields.last4)) return toast("Last 4 should be exactly 4 digits");
   const balance = parseMoney($("#c_balance").value);
   const minPayment = parseMoney($("#c_minPayment").value);
-  if (Number.isNaN(balance) || Number.isNaN(minPayment)) return toast("Amounts should be numbers, like 1234.56");
+  const annualFee = parseMoney($("#c_annualFee").value);
+  if (Number.isNaN(balance) || Number.isNaN(minPayment) || Number.isNaN(annualFee)) return toast("Amounts should be numbers, like 1234.56");
+  const prior = (state.cards || []).find((c) => c.id === editingBillId);
+  const month = $("#c_renewalMonth").value; // "YYYY-MM"
+  // Keep the exact day if the month didn't change.
+  fields.renewalDate = !month ? null : prior && prior.renewalDate && prior.renewalDate.slice(0, 7) === month ? prior.renewalDate : month;
+  fields.annualFee = annualFee;
+  fields.renewalNote = $("#c_renewalNote").value.trim() || null;
   Object.assign(fields, { balance, minPayment, autopay: $("#c_autopay").checked, closed: $("#c_closed").checked });
   const now = new Date().toISOString();
   const cards = (state.cards || []).map((c) => ({ ...c }));
@@ -1651,6 +1744,7 @@ function cardReviewHtml() {
           ${due ? `<span class="pill ${due.key}"><span class="dot"></span>${esc(due.label)} · ${niceDate(c.dueDate, false)}</span>` : ""}
           ${c.paymentReceived ? `<span class="pill fresh">✓ Payment received</span>` : ""}
           ${c.closed ? `<span class="pill never">Closed</span>` : ""}
+          ${renewalPill(c)}
           <span class="pill ${confClass}">${confLabel}</span>
           ${c.reason ? `<div class="reason">${esc(c.reason)}</div>` : ""}
           ${c.evidence ? `<div class="quote">“${esc(c.evidence)}”</div>` : ""}
@@ -1682,7 +1776,7 @@ function mergeCards(chosen) {
   for (const c of chosen) {
     const existing = c.cardId && cards.find((x) => x.id === c.cardId);
     const fields = {};
-    ["name", "issuer", "owner", "last4", "balance", "minPayment", "dueDate", "statementDate", "evidence", "confidence"]
+    ["name", "issuer", "owner", "last4", "balance", "minPayment", "dueDate", "statementDate", "annualFee", "renewalDate", "renewalNote", "evidence", "confidence"]
       .forEach((f) => { if (c[f] !== null && c[f] !== undefined && c[f] !== "") fields[f] = c[f]; });
     if (c.autopay === true || c.autopay === false) fields.autopay = c.autopay;
     if (c.closed === true || c.closed === false) fields.closed = c.closed;
